@@ -33,7 +33,8 @@ namespace owl::tests
         ~GpuContext();
     };
 
-    [[nodiscard]] std::optional<GpuContext> CreateGpuContext(std::string& error,
-                                                             bool enableMemoryBudget = true);
+    [[nodiscard]] std::optional<GpuContext>
+    CreateGpuContext(std::string& error, bool enableMemoryBudget = true,
+                     bool requestDedicatedTransferQueue = false);
     [[nodiscard]] bool IsGpuTestEnabled();
 } // namespace owl::tests

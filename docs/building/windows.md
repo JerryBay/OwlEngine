@@ -81,6 +81,31 @@ cmake --build --preset windows-vs2026-debug --target OwlUnitTests
 The latter opens test windows. Direct execution requires checking validation output as described
 below. CI's default CTest invocation skips opt-in GPU cases; it does not replace local GPU evidence.
 
+### GPU Upload Overlap Experiment
+
+The opt-in `[upload-overlap]` case renders 32 offscreen batches. Verification reads four
+pixels per batch. Run Debug with the Khronos validation layer available to the Vulkan loader.
+
+```powershell
+cmake --build --preset windows-vs2026-debug --target OwlUnitTests
+$env:VK_LAYER_VALIDATE_SYNC = '1'
+$env:OWL_UPLOAD_OVERLAP = 'verify'
+./build/windows-vs2026/tests/Debug/OwlUnitTests.exe '[upload-overlap]'
+```
+
+For timings, use a fresh PowerShell session and a device with a dedicated transfer family.
+Release compares identical pre-recorded workloads. It warms both routes four times and
+alternates their order over 15 pairs. The host clock covers submission through the final
+graphics fence. Resource creation, recording, pixel readback and presentation are outside
+the measured interval.
+
+```powershell
+cmake --build build/windows-vs2026 --config Release --target OwlUnitTests
+$env:VK_LOADER_LAYERS_DISABLE = '~all~'
+$env:OWL_UPLOAD_OVERLAP = 'measure'
+./build/windows-vs2026/tests/Release/OwlUnitTests.exe '[upload-overlap]'
+```
+
 ### Current Coverage After Consolidation
 
 The 2026-11-05 cleanup reduces discovered tests from 165 to 153. Command-line cases use one

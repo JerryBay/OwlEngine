@@ -13,7 +13,8 @@ namespace owl::tests
             static_cast<void>(vkDeviceWaitIdle(device->Get()));
     }
 
-    std::optional<GpuContext> CreateGpuContext(std::string& error, const bool enableMemoryBudget)
+    std::optional<GpuContext> CreateGpuContext(std::string& error, const bool enableMemoryBudget,
+                                               const bool requestDedicatedTransferQueue)
     {
         GpuContext result;
         result.platform = owl::platform::Platform::Create(error);
@@ -40,7 +41,8 @@ namespace owl::tests
         if (!result.selection)
             return std::nullopt;
         result.device = owl::vulkan::VulkanDevice::Create(
-            *result.selection, error, result.instance->PresentationSupport(), enableMemoryBudget);
+            *result.selection, error, result.instance->PresentationSupport(), enableMemoryBudget,
+            requestDedicatedTransferQueue);
         if (!result.device)
             return std::nullopt;
         result.allocator = owl::vulkan::VulkanAllocator::Create(

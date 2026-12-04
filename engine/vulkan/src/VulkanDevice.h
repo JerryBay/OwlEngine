@@ -34,13 +34,15 @@ namespace owl::vulkan
         [[nodiscard]] static std::optional<VulkanDevice>
         Create(const VulkanDeviceSelection& selection, std::string& error,
                const detail::PresentationSupportCapabilities& presentationSupport = {},
-               bool enableMemoryBudget = true);
+               bool enableMemoryBudget = true, bool requestDedicatedTransferQueue = false);
 
         [[nodiscard]] bool IsValid() const noexcept;
         [[nodiscard]] VkDevice Get() const noexcept;
         [[nodiscard]] VkPhysicalDevice PhysicalDevice() const noexcept;
         [[nodiscard]] VkQueue GraphicsQueue() const noexcept;
         [[nodiscard]] VkQueue PresentQueue() const noexcept;
+        [[nodiscard]] VkQueue DedicatedTransferQueue() const noexcept;
+        [[nodiscard]] std::optional<std::uint32_t> DedicatedTransferFamily() const noexcept;
         [[nodiscard]] bool HasPresentFences() const noexcept;
         [[nodiscard]] bool HasMemoryBudget() const noexcept;
         [[nodiscard]] const detail::QueueFamilySelection& QueueFamilies() const noexcept;
@@ -52,6 +54,7 @@ namespace owl::vulkan
         VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
         VkQueue graphicsQueue_ = VK_NULL_HANDLE;
         VkQueue presentQueue_ = VK_NULL_HANDLE;
+        VkQueue dedicatedTransferQueue_ = VK_NULL_HANDLE;
         detail::QueueFamilySelection queueFamilies_{};
         detail::SwapchainMaintenance swapchainMaintenance_ = detail::SwapchainMaintenance::None;
         bool memoryBudgetEnabled_ = false;

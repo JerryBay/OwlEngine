@@ -61,22 +61,117 @@ namespace
         return result;
     }
 
-    bool WaitForFence(const VkDevice device, const VkFence fence, std::string& error)
+    // Each copy submission owns its command pool and completion fence. A producer also
+    // owns the binary semaphore borrowed by the consumer until the latter's fence signals.
+    struct CopySubmission
     {
-        const VkResult result =
-            vkWaitForFences(device, 1, &fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
-        if (result == VK_SUCCESS)
-            return true;
-        error = "vkWaitForFences(readback) failed with VkResult " +
-                std::to_string(static_cast<int>(result));
-        return false;
+        explicit CopySubmission(VkDevice parent) : device(parent) {}
+        CopySubmission(const CopySubmission&) = delete;
+        CopySubmission& operator=(const CopySubmission&) = delete;
+        ~CopySubmission()
+        {
+            if (pending)
+            {
+                auto result = Wait();
+                if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+                    result = vkDeviceWaitIdle(device);
+                if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+                    std::terminate();
+            }
+            vkDestroySemaphore(device, signal, nullptr);
+            vkDestroyFence(device, fence, nullptr);
+            vkDestroyCommandPool(device, pool, nullptr);
+        }
+
+        void Begin(std::uint32_t family)
+        {
+            const VkCommandPoolCreateInfo poolInfo{
+                .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+                .queueFamilyIndex = family,
+            };
+            REQUIRE(vkCreateCommandPool(device, &poolInfo, nullptr, &pool) == VK_SUCCESS);
+            const VkCommandBufferAllocateInfo allocate{
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                .commandPool = pool,
+                .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                .commandBufferCount = 1,
+            };
+            REQUIRE(vkAllocateCommandBuffers(device, &allocate, &command) == VK_SUCCESS);
+            const VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            REQUIRE(vkCreateFence(device, &fenceInfo, nullptr, &fence) == VK_SUCCESS);
+            const VkCommandBufferBeginInfo begin{
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+            };
+            REQUIRE(vkBeginCommandBuffer(command, &begin) == VK_SUCCESS);
+        }
+
+        void Submit(VkQueue queue, VkSemaphore wait = VK_NULL_HANDLE)
+        {
+            REQUIRE(vkEndCommandBuffer(command) == VK_SUCCESS);
+            const VkCommandBufferSubmitInfo commands{
+                .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+                .commandBuffer = command,
+            };
+            // ALL_COMMANDS orders the ownership operations on Vulkan 1.3.
+            const VkSemaphoreSubmitInfo waitInfo{
+                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                .semaphore = wait,
+                .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            };
+            const VkSemaphoreSubmitInfo signalInfo{
+                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                .semaphore = signal,
+                .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            };
+            const VkSubmitInfo2 submit{
+                .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                .waitSemaphoreInfoCount = wait ? 1U : 0U,
+                .pWaitSemaphoreInfos = wait ? &waitInfo : nullptr,
+                .commandBufferInfoCount = 1,
+                .pCommandBufferInfos = &commands,
+                .signalSemaphoreInfoCount = signal ? 1U : 0U,
+                .pSignalSemaphoreInfos = signal ? &signalInfo : nullptr,
+            };
+            const auto result = vkQueueSubmit2(queue, 1, &submit, fence);
+            pending = result == VK_SUCCESS;
+            REQUIRE(result == VK_SUCCESS);
+        }
+
+        VkResult Wait() noexcept
+        {
+            const auto result = vkWaitForFences(device, 1, &fence, VK_TRUE,
+                                                std::numeric_limits<std::uint64_t>::max());
+            if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+                pending = false;
+            return result;
+        }
+
+        VkDevice device;
+        VkCommandPool pool = VK_NULL_HANDLE;
+        VkCommandBuffer command = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkSemaphore signal = VK_NULL_HANDLE;
+        bool pending = false;
+    };
+
+    void BufferBarrier(VkCommandBuffer command, const VkBufferMemoryBarrier2& barrier)
+    {
+        const VkDependencyInfo dependency{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .bufferMemoryBarrierCount = 1,
+            .pBufferMemoryBarriers = &barrier,
+        };
+        vkCmdPipelineBarrier2(command, &dependency);
     }
 
     bool Readback(const owl::vulkan::VulkanDevice& device,
                   const owl::vulkan::VulkanAllocator& allocator,
                   const owl::vulkan::VulkanBuffer& source, std::span<std::byte> output,
                   VkMemoryPropertyFlags& memoryProperties, std::string& error,
-                  const bool persistentMapping = false)
+                  const bool persistentMapping = false,
+                  const CopySubmission* producer = nullptr)
     {
         const owl::vulkan::VulkanBufferDesc desc{
             .size = output.size(),
@@ -104,42 +199,24 @@ namespace
             error = "Readback requires a graphics queue family";
             return false;
         }
-        const VkCommandPoolCreateInfo poolInfo{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-            .queueFamilyIndex = *families.graphicsFamily,
-        };
-        VkCommandPool pool = VK_NULL_HANDLE;
-        if (vkCreateCommandPool(device.Get(), &poolInfo, nullptr, &pool) != VK_SUCCESS)
+        CopySubmission copy(device.Get());
+        copy.Begin(*families.graphicsFamily);
+        if (producer)
         {
-            error = "vkCreateCommandPool(readback) failed";
-            return false;
-        }
-        const VkCommandBufferAllocateInfo allocateInfo{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            .commandPool = pool,
-            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            .commandBufferCount = 1,
-        };
-        VkCommandBuffer command = VK_NULL_HANDLE;
-        if (vkAllocateCommandBuffers(device.Get(), &allocateInfo, &command) != VK_SUCCESS)
-        {
-            vkDestroyCommandPool(device.Get(), pool, nullptr);
-            error = "vkAllocateCommandBuffers(readback) failed";
-            return false;
-        }
-        const VkCommandBufferBeginInfo beginInfo{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        };
-        if (vkBeginCommandBuffer(command, &beginInfo) != VK_SUCCESS)
-        {
-            vkDestroyCommandPool(device.Get(), pool, nullptr);
-            error = "vkBeginCommandBuffer(readback) failed";
-            return false;
+            const VkBufferMemoryBarrier2 acquire{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+                .srcStageMask = VK_PIPELINE_STAGE_2_NONE,
+                .dstStageMask = CopyStage,
+                .dstAccessMask = CopyRead,
+                .srcQueueFamilyIndex = *device.DedicatedTransferFamily(),
+                .dstQueueFamilyIndex = *families.graphicsFamily,
+                .buffer = source.Get(),
+                .size = source.Size(),
+            };
+            BufferBarrier(copy.command, acquire);
         }
         const VkBufferCopy region{.srcOffset = 0, .dstOffset = 0, .size = source.Size()};
-        vkCmdCopyBuffer(command, source.Get(), readback->Get(), 1, &region);
+        vkCmdCopyBuffer(copy.command, source.Get(), readback->Get(), 1, &region);
         const VkBufferMemoryBarrier2 barrier{
             .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
             .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -152,49 +229,60 @@ namespace
             .offset = 0,
             .size = readback->Size(),
         };
-        const VkDependencyInfo dependency{
-            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-            .bufferMemoryBarrierCount = 1,
-            .pBufferMemoryBarriers = &barrier,
+        BufferBarrier(copy.command, barrier);
+        copy.Submit(device.GraphicsQueue(), producer ? producer->signal : VK_NULL_HANDLE);
+        REQUIRE(copy.Wait() == VK_SUCCESS);
+        return readback->Read(0, output, error);
+    }
+
+    void VerifyDedicatedUpload(const owl::tests::GpuContext& context,
+                               std::span<const std::byte> payload, bool persistentMapping)
+    {
+        using namespace owl::vulkan;
+        std::string error;
+        const auto& device = *context.device;
+        const VulkanBufferDesc stagingDesc{
+            .size = payload.size(),
+            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            .requiredMemory = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+            .hostAccess = BufferHostAccess::SequentialWrite,
         };
-        vkCmdPipelineBarrier2(command, &dependency);
-        if (vkEndCommandBuffer(command) != VK_SUCCESS)
-        {
-            vkDestroyCommandPool(device.Get(), pool, nullptr);
-            error = "vkEndCommandBuffer(readback) failed";
-            return false;
-        }
-        const VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        VkFence fence = VK_NULL_HANDLE;
-        if (vkCreateFence(device.Get(), &fenceInfo, nullptr, &fence) != VK_SUCCESS)
-        {
-            vkDestroyCommandPool(device.Get(), pool, nullptr);
-            error = "vkCreateFence(readback) failed";
-            return false;
-        }
-        const VkCommandBufferSubmitInfo commandInfo{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-            .commandBuffer = command,
+        auto staging = VulkanBuffer::Create(*context.allocator, stagingDesc, error);
+        INFO(error);
+        REQUIRE(staging);
+        REQUIRE(staging->Write(0, payload, error));
+        const VulkanBufferDesc destinationDesc{
+            .size = payload.size(),
+            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            .requiredMemory = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         };
-        const VkSubmitInfo2 submit{
-            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-            .commandBufferInfoCount = 1,
-            .pCommandBufferInfos = &commandInfo,
+        auto destination = VulkanBuffer::Create(*context.allocator, destinationDesc, error);
+        REQUIRE(destination);
+
+        CopySubmission transfer(device.Get());
+        const auto transferFamily = *device.DedicatedTransferFamily();
+        transfer.Begin(transferFamily);
+        const VkSemaphoreCreateInfo semaphore{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        REQUIRE(vkCreateSemaphore(device.Get(), &semaphore, nullptr, &transfer.signal) == VK_SUCCESS);
+        const VkBufferCopy region{.size = destination->Size()};
+        vkCmdCopyBuffer(transfer.command, staging->Get(), destination->Get(), 1, &region);
+        const VkBufferMemoryBarrier2 release{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+            .srcStageMask = CopyStage,
+            .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            .dstStageMask = VK_PIPELINE_STAGE_2_NONE,
+            .srcQueueFamilyIndex = transferFamily,
+            .dstQueueFamilyIndex = *device.QueueFamilies().graphicsFamily,
+            .buffer = destination->Get(),
+            .size = destination->Size(),
         };
-        const VkResult submitResult = vkQueueSubmit2(device.GraphicsQueue(), 1, &submit, fence);
-        bool success = submitResult == VK_SUCCESS;
-        if (!success)
-            error = "vkQueueSubmit2(readback) failed with VkResult " +
-                    std::to_string(static_cast<int>(submitResult));
-        if (success)
-            success = WaitForFence(device.Get(), fence, error);
-        if (success)
-            success = readback->Read(0, output, error);
-        if (!success && submitResult == VK_SUCCESS)
-            static_cast<void>(vkDeviceWaitIdle(device.Get()));
-        vkDestroyFence(device.Get(), fence, nullptr);
-        vkDestroyCommandPool(device.Get(), pool, nullptr);
-        return success;
+        BufferBarrier(transfer.command, release);
+        transfer.Submit(device.DedicatedTransferQueue());
+        std::vector<std::byte> actual(payload.size());
+        VkMemoryPropertyFlags memoryProperties = 0;
+        REQUIRE(Readback(device, *context.allocator, *destination, actual, memoryProperties,
+                         error, persistentMapping, &transfer));
+        REQUIRE(std::ranges::equal(actual, payload));
     }
 } // namespace
 
@@ -499,10 +587,21 @@ TEST_CASE("Vulkan buffer upload roundtrips exact byte sizes",
     const bool persistentMapping = GENERATE(false, true);
     CAPTURE(persistentMapping);
     std::string error;
-    auto context = CreateGpuContext(error);
+    auto context = CreateGpuContext(error, true, true);
     INFO(error);
     REQUIRE(context.has_value());
     REQUIRE(context->device.has_value());
+
+    const auto graphics = *context->device->QueueFamilies().graphicsFamily;
+    const auto transfer = context->device->DedicatedTransferFamily();
+    REQUIRE(transfer == context->selection->QueueFamilies().dedicatedTransferFamily);
+    REQUIRE((context->device->DedicatedTransferQueue() != VK_NULL_HANDLE) == transfer.has_value());
+    if (transfer)
+        REQUIRE(*transfer != graphics);
+    owl::foundation::LogMessage(owl::foundation::LogLevel::Info, "Vulkan",
+                                "Buffer upload roundtrip: graphics family " + std::to_string(graphics) +
+                                    (transfer ? ", dedicated transfer family " + std::to_string(*transfer)
+                                              : ", graphics only (cross-family path untested)"));
 
     const std::array<std::size_t, 8> sizes{1, 3, 4, 65, 66, 67, 4097, 66};
     for (std::size_t caseIndex = 0; caseIndex < sizes.size(); ++caseIndex)
@@ -544,6 +643,8 @@ TEST_CASE("Vulkan buffer upload roundtrips exact byte sizes",
                        readbackMemoryProperties, error, persistentMapping));
         INFO(error);
         CHECK(actual == payload);
+        if (transfer)
+            VerifyDedicatedUpload(*context, payload, persistentMapping);
         if (destination)
         {
             owl::foundation::LogMessage(owl::foundation::LogLevel::Info, "Vulkan",

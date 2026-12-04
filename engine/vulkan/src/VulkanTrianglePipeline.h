@@ -36,6 +36,8 @@ namespace owl::vulkan
         void MarkUploadCompleteAfterQueueIdleForDestruction() noexcept;
         void MarkUploadDeviceLostForDestruction() noexcept;
         // Requires a successful SetColorFormat and an active matching Dynamic Rendering scope.
+        // Vertex input is float2 position followed by float3 linear color.
+        void BindForDraw(VkCommandBuffer command, VkExtent2D extent, VkBuffer vertices) const noexcept;
         void RecordDraw(VkCommandBuffer command, VkExtent2D extent) const noexcept;
         [[nodiscard]] VulkanResourceStats ResourceStats() const noexcept;
 

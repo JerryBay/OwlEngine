@@ -24,6 +24,7 @@ namespace owl::vulkan
         {
             std::optional<std::uint32_t> graphicsFamily;
             std::optional<std::uint32_t> presentFamily;
+            std::optional<std::uint32_t> dedicatedTransferFamily = std::nullopt;
 
             [[nodiscard]] bool IsComplete() const noexcept;
             [[nodiscard]] bool UsesUnifiedFamily() const noexcept;

@@ -96,6 +96,11 @@ namespace owl::vulkan
             {
                 families.push_back(*selection.presentFamily);
             }
+            if (selection.dedicatedTransferFamily &&
+                std::ranges::find(families, *selection.dedicatedTransferFamily) == families.end())
+            {
+                families.push_back(*selection.dedicatedTransferFamily);
+            }
             error.clear();
             return families;
         }
@@ -111,6 +116,7 @@ namespace owl::vulkan
           physicalDevice_(std::exchange(other.physicalDevice_, VK_NULL_HANDLE)),
           graphicsQueue_(std::exchange(other.graphicsQueue_, VK_NULL_HANDLE)),
           presentQueue_(std::exchange(other.presentQueue_, VK_NULL_HANDLE)),
+          dedicatedTransferQueue_(std::exchange(other.dedicatedTransferQueue_, VK_NULL_HANDLE)),
           queueFamilies_(std::exchange(other.queueFamilies_, detail::QueueFamilySelection{})),
           swapchainMaintenance_(
               std::exchange(other.swapchainMaintenance_, detail::SwapchainMaintenance::None)),
@@ -127,6 +133,7 @@ namespace owl::vulkan
             physicalDevice_ = std::exchange(other.physicalDevice_, VK_NULL_HANDLE);
             graphicsQueue_ = std::exchange(other.graphicsQueue_, VK_NULL_HANDLE);
             presentQueue_ = std::exchange(other.presentQueue_, VK_NULL_HANDLE);
+            dedicatedTransferQueue_ = std::exchange(other.dedicatedTransferQueue_, VK_NULL_HANDLE);
             queueFamilies_ = std::exchange(other.queueFamilies_, detail::QueueFamilySelection{});
             swapchainMaintenance_ =
                 std::exchange(other.swapchainMaintenance_, detail::SwapchainMaintenance::None);
@@ -138,7 +145,7 @@ namespace owl::vulkan
     std::optional<VulkanDevice>
     VulkanDevice::Create(const VulkanDeviceSelection& selection, std::string& error,
                          const detail::PresentationSupportCapabilities& presentationSupport,
-                         const bool enableMemoryBudget)
+                         const bool enableMemoryBudget, const bool requestDedicatedTransferQueue)
     {
         if (selection.Get() == VK_NULL_HANDLE)
         {
@@ -146,8 +153,12 @@ namespace owl::vulkan
             return std::nullopt;
         }
 
-        const auto families =
-            detail::BuildDeviceQueueFamilyIndices(selection.QueueFamilies(), error);
+        auto requestedFamilies = selection.QueueFamilies();
+        if (!requestDedicatedTransferQueue)
+        {
+            requestedFamilies.dedicatedTransferFamily.reset();
+        }
+        const auto families = detail::BuildDeviceQueueFamilyIndices(requestedFamilies, error);
         if (!families.has_value())
         {
             return std::nullopt;
@@ -163,7 +174,7 @@ namespace owl::vulkan
             HasExtension(availableExtensions, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 
         const float queuePriority = 1.0F;
-        std::array<VkDeviceQueueCreateInfo, 2> queueCreateInfos{};
+        std::array<VkDeviceQueueCreateInfo, 3> queueCreateInfos{};
         for (std::size_t index = 0; index < families->size(); ++index)
         {
             queueCreateInfos[index] = {
@@ -255,11 +266,16 @@ namespace owl::vulkan
         device.physicalDevice_ = selection.Get();
         device.swapchainMaintenance_ = maintenance;
         device.memoryBudgetEnabled_ = memoryBudgetEnabled;
-        device.queueFamilies_ = selection.QueueFamilies();
+        device.queueFamilies_ = requestedFamilies;
         vkGetDeviceQueue(device.device_, *device.queueFamilies_.graphicsFamily, 0,
                          &device.graphicsQueue_);
         vkGetDeviceQueue(device.device_, *device.queueFamilies_.presentFamily, 0,
                          &device.presentQueue_);
+        if (requestedFamilies.dedicatedTransferFamily)
+        {
+            vkGetDeviceQueue(device.device_, *requestedFamilies.dedicatedTransferFamily, 0,
+                             &device.dedicatedTransferQueue_);
+        }
 
         owl::foundation::LogMessage(
             owl::foundation::LogLevel::Info, "Vulkan",
@@ -300,6 +316,16 @@ namespace owl::vulkan
         return presentQueue_;
     }
 
+    VkQueue VulkanDevice::DedicatedTransferQueue() const noexcept
+    {
+        return dedicatedTransferQueue_;
+    }
+
+    std::optional<std::uint32_t> VulkanDevice::DedicatedTransferFamily() const noexcept
+    {
+        return queueFamilies_.dedicatedTransferFamily;
+    }
+
     bool VulkanDevice::HasPresentFences() const noexcept
     {
         return swapchainMaintenance_ != detail::SwapchainMaintenance::None;
@@ -325,6 +351,7 @@ namespace owl::vulkan
         physicalDevice_ = VK_NULL_HANDLE;
         graphicsQueue_ = VK_NULL_HANDLE;
         presentQueue_ = VK_NULL_HANDLE;
+        dedicatedTransferQueue_ = VK_NULL_HANDLE;
         queueFamilies_ = {};
         swapchainMaintenance_ = detail::SwapchainMaintenance::None;
         memoryBudgetEnabled_ = false;

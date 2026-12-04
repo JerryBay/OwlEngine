@@ -290,8 +290,8 @@ namespace owl::vulkan
         return true;
     }
 
-    void VulkanTrianglePipeline::RecordDraw(const VkCommandBuffer command,
-                                            const VkExtent2D extent) const noexcept
+    void VulkanTrianglePipeline::BindForDraw(const VkCommandBuffer command, const VkExtent2D extent,
+                                             const VkBuffer vertices) const noexcept
     {
         const VkViewport viewport{
             0.0F, 0.0F, static_cast<float>(extent.width), static_cast<float>(extent.height),
@@ -301,8 +301,14 @@ namespace owl::vulkan
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
         vkCmdSetViewport(command, 0, 1, &viewport);
         vkCmdSetScissor(command, 0, 1, &scissor);
+        vkCmdBindVertexBuffers(command, 0, 1, &vertices, &vertexOffset);
+    }
+
+    void VulkanTrianglePipeline::RecordDraw(const VkCommandBuffer command,
+                                            const VkExtent2D extent) const noexcept
+    {
         const VkBuffer buffer = geometry_.Get();
-        vkCmdBindVertexBuffers(command, 0, 1, &buffer, &vertexOffset);
+        BindForDraw(command, extent, buffer);
         vkCmdBindIndexBuffer(command, buffer, IndexOffset, VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(command, static_cast<std::uint32_t>(Indices.size()), 1, 0, 0, 0);
     }

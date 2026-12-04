@@ -247,18 +247,8 @@ namespace owl::vulkan
         QueueFamilySelection
         SelectQueueFamilies(const std::span<const QueueFamilyInfo> queueFamilies) noexcept
         {
-            for (std::size_t index = 0; index < queueFamilies.size(); ++index)
-            {
-                const QueueFamilyInfo& family = queueFamilies[index];
-                if (family.queueCount > 0 && (family.flags & VK_QUEUE_GRAPHICS_BIT) != 0 &&
-                    family.presentSupported)
-                {
-                    const auto familyIndex = static_cast<std::uint32_t>(index);
-                    return {.graphicsFamily = familyIndex, .presentFamily = familyIndex};
-                }
-            }
-
             QueueFamilySelection selection;
+            std::optional<std::uint32_t> unifiedFamily;
             for (std::size_t index = 0; index < queueFamilies.size(); ++index)
             {
                 const QueueFamilyInfo& family = queueFamilies[index];
@@ -268,8 +258,12 @@ namespace owl::vulkan
                 }
 
                 const auto familyIndex = static_cast<std::uint32_t>(index);
-                if (!selection.graphicsFamily.has_value() &&
-                    (family.flags & VK_QUEUE_GRAPHICS_BIT) != 0)
+                const bool graphics = (family.flags & VK_QUEUE_GRAPHICS_BIT) != 0;
+                if (!unifiedFamily && graphics && family.presentSupported)
+                {
+                    unifiedFamily = familyIndex;
+                }
+                if (!selection.graphicsFamily && graphics)
                 {
                     selection.graphicsFamily = familyIndex;
                 }
@@ -277,6 +271,16 @@ namespace owl::vulkan
                 {
                     selection.presentFamily = familyIndex;
                 }
+                if (!selection.dedicatedTransferFamily && (family.flags & VK_QUEUE_TRANSFER_BIT) &&
+                    !(family.flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)))
+                {
+                    selection.dedicatedTransferFamily = familyIndex;
+                }
+            }
+            if (unifiedFamily)
+            {
+                selection.graphicsFamily = unifiedFamily;
+                selection.presentFamily = unifiedFamily;
             }
             return selection;
         }
