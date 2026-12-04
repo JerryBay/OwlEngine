@@ -265,7 +265,7 @@ TEST_CASE("Upload arena failed submissions cannot supply a new identity",
     REQUIRE(state.CanSubmit(1));
     progress.RecordSubmitResult(slot, VK_SUCCESS);
     state.MarkSubmitted(slot.submissionSerial);
-    progress.RecordWaitResult(slot, VK_SUCCESS);
+    progress.RecordCompletion(1, VK_SUCCESS);
     REQUIRE(state.Begin(progress.CompletedSerial()));
     AppendAndSeal(state, 5);
 
@@ -275,7 +275,7 @@ TEST_CASE("Upload arena failed submissions cannot supply a new identity",
     {
         CAPTURE(result);
         progress.RecordSubmitResult(slot, result);
-        CHECK_FALSE(slot.submissionPending);
+        CHECK(progress.CanSubmit(slot));
         CHECK(progress.SubmittedSerial() == 1);
         CHECK(progress.CompletedSerial() == 1);
         CHECK(slot.submissionSerial == 1);
@@ -292,7 +292,7 @@ TEST_CASE("Upload arena unsuccessful waits and presentation do not allow reuse",
     owl::vulkan::VulkanSubmissionProgress progress;
     owl::vulkan::VulkanFrameSlot slot;
     UploadArenaState state{32};
-    progress.RecordWaitResult(slot, VK_SUCCESS); // Initial signaled fence has no submission.
+    progress.RecordCompletion(0, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 0);
     REQUIRE(state.Begin(progress.CompletedSerial()));
     AppendAndSeal(state, 3);
@@ -307,8 +307,8 @@ TEST_CASE("Upload arena unsuccessful waits and presentation do not allow reuse",
          {VK_TIMEOUT, VK_NOT_READY, VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_DEVICE_LOST})
     {
         CAPTURE(result);
-        progress.RecordWaitResult(slot, result);
-        CHECK(slot.submissionPending);
+        progress.RecordCompletion(1, result);
+        CHECK_FALSE(progress.CanSubmit(slot));
         CHECK(progress.CompletedSerial() == 0);
         CHECK_FALSE(state.CanBegin(progress.CompletedSerial()));
         CHECK_FALSE(state.Begin(progress.CompletedSerial()));
@@ -317,7 +317,7 @@ TEST_CASE("Upload arena unsuccessful waits and presentation do not allow reuse",
     }
 }
 
-TEST_CASE("Upload arena slots retain distinct identities across fence reuse",
+TEST_CASE("Upload arena slots retain distinct last uses on the graphics timeline",
           "[vulkan][upload-arena][submission]")
 {
     owl::vulkan::VulkanSubmissionProgress progress;
@@ -338,7 +338,7 @@ TEST_CASE("Upload arena slots retain distinct identities across fence reuse",
     CHECK_FALSE(first.CanBegin(progress.CompletedSerial()));
     CHECK_FALSE(second.CanBegin(progress.CompletedSerial()));
 
-    progress.RecordWaitResult(firstSlot, VK_SUCCESS);
+    progress.RecordCompletion(1, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 1);
     REQUIRE(first.Begin(progress.CompletedSerial()));
     CHECK_FALSE(second.Begin(progress.CompletedSerial()));
@@ -349,13 +349,13 @@ TEST_CASE("Upload arena slots retain distinct identities across fence reuse",
     first.MarkSubmitted(firstSlot.submissionSerial);
     CHECK(first.LastUseSerial() == 3);
 
-    progress.RecordWaitResult(secondSlot, VK_SUCCESS);
+    progress.RecordCompletion(2, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 2);
     CHECK_FALSE(first.Begin(progress.CompletedSerial()));
     REQUIRE(second.Begin(progress.CompletedSerial()));
     CHECK(first.UsedBytes() == 7);
     CHECK(second.UsedBytes() == 0);
-    progress.RecordWaitResult(firstSlot, VK_SUCCESS);
+    progress.RecordCompletion(3, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 3);
     REQUIRE(first.Begin(progress.CompletedSerial()));
     CHECK(first.UsedBytes() == 0);

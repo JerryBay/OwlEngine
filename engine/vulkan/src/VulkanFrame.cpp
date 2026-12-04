@@ -66,7 +66,8 @@ namespace owl::vulkan
 
     bool VulkanSubmissionProgress::CanSubmit(const VulkanFrameSlot& slot) const noexcept
     {
-        return !slot.submissionPending && detail::NextSubmissionSerial(submitted_).has_value();
+        return slot.submissionSerial <= completed_ &&
+               detail::NextSubmissionSerial(submitted_).has_value();
     }
 
     void VulkanSubmissionProgress::RecordSubmitResult(VulkanFrameSlot& slot,
@@ -80,19 +81,16 @@ namespace owl::vulkan
             std::terminate();
         slot.submissionSerial = *detail::NextSubmissionSerial(submitted_);
         submitted_ = slot.submissionSerial;
-        slot.submissionPending = true;
     }
 
-    void VulkanSubmissionProgress::RecordWaitResult(VulkanFrameSlot& slot,
+    void VulkanSubmissionProgress::RecordCompletion(const std::uint64_t value,
                                                     const VkResult result) noexcept
     {
-        if (result != VK_SUCCESS || !slot.submissionPending)
+        if (result != VK_SUCCESS)
             return;
-        if (slot.submissionSerial == 0 || slot.submissionSerial > submitted_)
+        if (value > submitted_)
             std::terminate();
-        // The fence signal covers earlier submissions on this same graphics queue.
-        completed_ = std::max(completed_, slot.submissionSerial);
-        slot.submissionPending = false;
+        completed_ = std::max(completed_, value);
     }
 
     std::uint64_t VulkanSubmissionProgress::SubmittedSerial() const noexcept
@@ -117,9 +115,11 @@ namespace owl::vulkan
             return false;
         }
 
-        bool CreateSemaphore(const VkDevice device, VkSemaphore& destination, std::string& error)
+        bool CreateSemaphore(const VkDevice device, VkSemaphore& destination, std::string& error,
+                             const VkSemaphoreTypeCreateInfo* type = nullptr)
         {
-            const VkSemaphoreCreateInfo info{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+            const VkSemaphoreCreateInfo info{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                                             .pNext = type};
             VkSemaphore handle = VK_NULL_HANDLE;
             if (!Check(vkCreateSemaphore(device, &info, nullptr, &handle), "vkCreateSemaphore",
                        error))
@@ -128,11 +128,9 @@ namespace owl::vulkan
             return true;
         }
 
-        bool CreateFence(const VkDevice device, const VkFenceCreateFlags flags,
-                         VkFence& destination, std::string& error)
+        bool CreateFence(const VkDevice device, VkFence& destination, std::string& error)
         {
-            const VkFenceCreateInfo info{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-                                         .flags = flags};
+            const VkFenceCreateInfo info{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
             VkFence handle = VK_NULL_HANDLE;
             if (!Check(vkCreateFence(device, &info, nullptr, &handle), "vkCreateFence", error))
                 return false;
@@ -146,17 +144,18 @@ namespace owl::vulkan
         if (device_ == VK_NULL_HANDLE)
             return;
         ResetPresentResources();
+        vkDestroyQueryPool(device_, timestampQueries, nullptr);
+        vkDestroySemaphore(device_, submissionTimeline, nullptr);
         for (const auto& slot : slots)
         {
             vkDestroyFence(device_, slot.acquired, nullptr);
-            vkDestroyFence(device_, slot.complete, nullptr);
             vkDestroySemaphore(device_, slot.imageAvailable, nullptr);
             vkDestroyCommandPool(device_, slot.commandPool, nullptr);
         }
     }
 
     bool VulkanFrameResources::Initialize(const VkDevice device, const std::uint32_t graphicsFamily,
-                                          std::string& error)
+                                          std::string& error, const bool enableTimestamps)
     {
         if (device == VK_NULL_HANDLE || device_ != VK_NULL_HANDLE)
         {
@@ -164,8 +163,30 @@ namespace owl::vulkan
             return false;
         }
         device_ = device;
-        for (auto& slot : slots)
+        const VkSemaphoreTypeCreateInfo timelineType{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+            .initialValue = 0,
+        };
+        if (!CreateSemaphore(device_, submissionTimeline, error, &timelineType))
+            return false;
+        if (enableTimestamps)
         {
+            const VkQueryPoolCreateInfo queryInfo{
+                .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                .queryType = VK_QUERY_TYPE_TIMESTAMP,
+                .queryCount = static_cast<std::uint32_t>(slots.size()) * 2,
+            };
+            VkQueryPool pool = VK_NULL_HANDLE;
+            if (!Check(vkCreateQueryPool(device_, &queryInfo, nullptr, &pool),
+                       "vkCreateQueryPool(frame timestamps)", error))
+                return false;
+            timestampQueries = pool;
+        }
+        for (std::size_t index = 0; index < slots.size(); ++index)
+        {
+            auto& slot = slots[index];
+            slot.firstTimestampQuery = static_cast<std::uint32_t>(index) * 2;
             const VkCommandPoolCreateInfo poolInfo{
                 .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                 .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
@@ -188,13 +209,23 @@ namespace owl::vulkan
                 return false;
             slot.commandBuffer = buffer;
             if (!CreateSemaphore(device_, slot.imageAvailable, error) ||
-                !CreateFence(device_, VK_FENCE_CREATE_SIGNALED_BIT, slot.complete, error) ||
-                !CreateFence(device_, 0, slot.acquired, error))
+                !CreateFence(device_, slot.acquired, error))
                 return false;
         }
         initialized_ = true;
         error.clear();
         return true;
+    }
+
+    VkResult VulkanFrameResources::WaitForSubmission(const std::uint64_t value) const noexcept
+    {
+        const VkSemaphoreWaitInfo wait{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+            .semaphoreCount = 1,
+            .pSemaphores = &submissionTimeline,
+            .pValues = &value,
+        };
+        return vkWaitSemaphores(device_, &wait, std::numeric_limits<std::uint64_t>::max());
     }
 
     bool VulkanFrameResources::CreateUploadArenas(const VulkanAllocator& allocator,
@@ -209,7 +240,8 @@ namespace owl::vulkan
         }
         for (const auto& slot : slots)
         {
-            if (slot.uploadArena || slot.submissionPending || slot.acquisitionPending)
+            if (slot.uploadArena || slot.submissionSerial > progress.CompletedSerial() ||
+                slot.acquisitionPending)
             {
                 error = "Frame upload storage requires idle slots without existing arenas";
                 return false;
@@ -242,7 +274,7 @@ namespace owl::vulkan
         for (auto& image : images)
         {
             if (!CreateSemaphore(device_, image.renderFinished, error) ||
-                (presentFences && !CreateFence(device_, 0, image.released, error)))
+                (presentFences && !CreateFence(device_, image.released, error)))
             {
                 ResetPresentResources();
                 return false;

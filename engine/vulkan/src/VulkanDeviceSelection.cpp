@@ -98,6 +98,7 @@ namespace owl::vulkan
             std::vector<VkPresentModeKHR> presentModes;
             bool dynamicRendering = false;
             bool synchronization2 = false;
+            bool timelineSemaphore = false;
         };
 
         bool QueryCandidate(const VkPhysicalDevice physicalDevice, const VkSurfaceKHR surface,
@@ -147,6 +148,7 @@ namespace owl::vulkan
                     .queueCount = queueProperties[index].queueCount,
                     .flags = queueProperties[index].queueFlags,
                     .presentSupported = presentSupported == VK_TRUE,
+                    .timestampValidBits = queueProperties[index].timestampValidBits,
                 });
             }
 
@@ -186,13 +188,18 @@ namespace owl::vulkan
             VkPhysicalDeviceVulkan13Features vulkan13Features{
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
             };
+            VkPhysicalDeviceVulkan12Features vulkan12Features{
+                .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                .pNext = &vulkan13Features,
+            };
             VkPhysicalDeviceFeatures2 features{
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                .pNext = &vulkan13Features,
+                .pNext = &vulkan12Features,
             };
             vkGetPhysicalDeviceFeatures2(physicalDevice, &features);
             candidate.dynamicRendering = vulkan13Features.dynamicRendering == VK_TRUE;
             candidate.synchronization2 = vulkan13Features.synchronization2 == VK_TRUE;
+            candidate.timelineSemaphore = vulkan12Features.timelineSemaphore == VK_TRUE;
 
             error.clear();
             return true;
@@ -220,7 +227,7 @@ namespace owl::vulkan
                     << ", surfaceFormat=" << static_cast<int>(evaluation.surfaceFormat.format)
                     << ", colorSpace=" << static_cast<int>(evaluation.surfaceFormat.colorSpace)
                     << ", presentMode=" << static_cast<int>(evaluation.presentMode)
-                    << ", dynamicRendering=true, synchronization2=true)";
+                    << ", dynamicRendering=true, synchronization2=true, timelineSemaphore=true)";
             return message.str();
         }
     } // namespace
@@ -433,9 +440,16 @@ namespace owl::vulkan
                 rejectionReason = "missing Vulkan 1.3 feature synchronization2";
                 return std::nullopt;
             }
+            if (!candidate.timelineSemaphore)
+            {
+                rejectionReason = "missing Vulkan 1.2 feature timelineSemaphore";
+                return std::nullopt;
+            }
 
             return DeviceEvaluation{
                 .queueFamilies = queueFamilies,
+                .graphicsTimestampValidBits =
+                    candidate.queueFamilies[*queueFamilies.graphicsFamily].timestampValidBits,
                 .surfaceFormat = *surfaceFormat,
                 .presentMode = *presentMode,
             };
@@ -497,6 +511,7 @@ namespace owl::vulkan
                 .presentModes = candidate.presentModes,
                 .dynamicRendering = candidate.dynamicRendering,
                 .synchronization2 = candidate.synchronization2,
+                .timelineSemaphore = candidate.timelineSemaphore,
             };
             std::string rejectionReason;
             auto evaluation = detail::EvaluateDeviceSuitability(capabilities, rejectionReason);
@@ -552,6 +567,11 @@ namespace owl::vulkan
     VkSurfaceFormatKHR VulkanDeviceSelection::SurfaceFormat() const noexcept
     {
         return evaluation_.surfaceFormat;
+    }
+
+    std::uint32_t VulkanDeviceSelection::GraphicsTimestampValidBits() const noexcept
+    {
+        return evaluation_.graphicsTimestampValidBits;
     }
 
     VkPresentModeKHR VulkanDeviceSelection::PresentMode() const noexcept

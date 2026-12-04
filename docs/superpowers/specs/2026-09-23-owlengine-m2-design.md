@@ -1,6 +1,6 @@
 # OwlEngine M2 GPU Resources, Memory, and Uploads Design
 
-- Status: M2A and M2B resource/upload paths implemented; generated-mip sampling added (2026-10-08). M2C/M2D remain.
+- Status: M2A-M2D implemented and accepted for the local VS2026 scope; user reaffirmed completed acceptance on 2026-11-27.
 - Date: 2026-09-23
 - Baseline: M1 accepted locally; native M2A buffer/upload/triangle implementation is in place.
 - Roadmap: [M2](2026-08-17-owlengine-roadmap-design.md#m2-gpu-resources-memory-and-uploads)
@@ -8,6 +8,11 @@
 - Completed allocator slice: [M2B-1 VMA migration](../plans/2026-09-29-owlengine-m2b-vma.md)
 - Texture resource slice: [M2B-2 image resource ownership](../plans/2026-09-29-owlengine-m2b-image-resources.md)
 - Current texture slice: [M2B mip sampling](../plans/2026-10-08-owlengine-m2b-mip-sampling.md)
+- Final slice: [M2D-4 ImGui diagnostics and acceptance](2026-11-09-owlengine-m2d-imgui-panel-design.md)
+- Acceptance evidence: [project verification record](../../../PROJECT.md#implemented-baseline).
+  Existing automated, capture/trace and user-reported visual evidence closes M2 locally. The
+  documented hardware/configuration and failure-injection limits remain; no new test run was
+  performed for this status correction. M3 design is next.
 
 ## 1. Outcome and Learning Goals
 

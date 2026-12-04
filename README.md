@@ -26,7 +26,12 @@ issue is fixed: both configurations' GPU tests and a 12,124-frame Debug run pass
 validation. RenderDoc inspection and user-reported manual visual acceptance also passed.
 See [M1 acceptance](docs/learning/m1-vulkan-bootstrap.md) for verification scope and workflow.
 
-M2 is in implementation. The native M2A exercise established buffer ownership, staging uploads,
+M2 is complete for the local VS2026 acceptance scope, reaffirmed by the user on 2026-11-27.
+M3-1 tracks frame submissions on the graphics queue with a Vulkan timeline semaphore. Frame slots
+and retired textures use the observed completion value. M3-2 adds GPU timing to the mip sample's
+Diagnostics panel. On supported graphics queues it shows milliseconds and the measured submission
+serial. See [PROJECT.md](PROJECT.md) for local
+verification and coverage limits. The native M2A exercise established buffer ownership, staging uploads,
 exact GPU readback, and device-local triangle geometry. M2B-1 now uses pinned VMA 3.4.0 for
 allocation, with explicit host-access intent and unchanged upload synchronization. M2B-2 provides
 private Image/ImageView/Sampler owners, single-mip RGBA8 uploads, exact image readback, and a

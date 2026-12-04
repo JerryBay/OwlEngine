@@ -13,20 +13,18 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 - Goal: Build a long-lived open-source rendering engine for learning modern graphics APIs, RHI
   design, and modern rendering architecture through production-quality code.
 - Priority: Learning depth > architecture quality > engineering quality > feature count.
-- Current phase: M2 GPU resources; M2C-3 local acceptance now combines automated verification,
-  user-reported controls, drained shutdown statistics and GPU replacement LOD-0 capture. Evidence
-  limits remain explicit below. M2D-1 allocator snapshots have local automated and sample R/exit
-  log acceptance. M2D-2 Buffer/Image classification and retired-image byte accounting are
-  implemented and pass focused Debug validation. M2D-3 heap budgets now pass focused Debug and
-  bounded Sandbox log verification. M2D-4's ImGui panel is implemented and locally accepted on
-  VS2026 Debug; focused synchronization validation, user-reported UI checks and a bounded API
-  trace cover its integration. Full M2 evidence consolidation remains next.
+- Current phase: M3-2 graphics timestamps implemented and verified on the local VS2026 Debug texture-mips sample.
+  M2 is complete and accepted for the local VS2026 scope.
+  The user reaffirmed completed acceptance on 2026-11-27. Existing resource/upload/readback,
+  mip sampling, frame-storage reuse, texture replacement/retirement, memory statistics and
+  ImGui evidence below establish this checkpoint. The last implementation slice, M2D-4, passed
+  focused Debug synchronization validation, user-reported UI checks and a bounded API trace.
 - Current implementation boundary: M1 Tasks 1-8 are complete and accepted on the local VS2026
   workstation. The maintained buffer/upload path uses VMA with explicit CPU access intent;
   exact GPU copy/readback and staged triangle geometry remain. Both configurations pass local
   synchronization validation. Private image/view/sampler resources and RGBA8 staging uploads with
   explicit layout transitions, generated mips and a sampled indexed quad are implemented.
-  Renderer frame submissions now have stable serials and fence-observed completion. CPU policies
+  Renderer frame submissions have stable serials and timeline-observed completion. CPU policies
   for bounded upload ranges, sealing and completion-gated reuse, plus opt-in persistent Buffer
   mapping and owned upload arenas are implemented. The two mip samples now stream per-slot
   geometry. Runtime texture replacement now submits one bounded upload, publishes an immutable
@@ -47,8 +45,8 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   - Move-only `VulkanSwapchain`, fresh Surface capability/format/mode queries, image views,
     local recreation, zero-extent deferral, and opt-in real-GPU resource lifecycle tests.
   - `VulkanTriangle` lifecycle: two frame slots, command pools/buffers, acquire, Dynamic Rendering
-    clear and optional indexed draw, Synchronization2 submit, and present. Slot acquisition and
-    submission fences track cleanup independently; present semaphores belong to swapchain images.
+    clear and optional indexed draw, Synchronization2 submit, and present. Slot acquire fences
+    and the graphics submission timeline track separate uses. Each swapchain image owns its present semaphore.
   - Optional KHR/EXT swapchain-maintenance feature/dependency negotiation and per-image present
     fences, with a diagnostic option to force the compatibility fallback. Window resize and
     out-of-date results request recreation; minimized/hidden/zero-size windows defer rendering.
@@ -93,10 +91,10 @@ runtime evidence, and approved designs take precedence if they conflict with thi
     Full-range view, sampler and descriptor remain immutable across LOD/zoom and extent changes;
     R now requests an independently owned replacement texture.
   - M2C-1 private `VulkanSubmissionProgress`: each successful renderer graphics submission
-    receives a nonzero, nonwrapping serial retained by its frame slot. Successful fence waits
-    advance host-observed completion monotonically; failed submit/wait leaves progress unchanged.
-    Stats derive serials from the owner, and Sandbox reports both after WaitIdle. Initial signaled
-    fences, startup uploads, acquire/present and scanout have distinct completion contracts.
+    receives a nonzero, nonwrapping serial retained by its frame slot. M3-1 signals that serial
+    on the frame timeline. Successful queries and waits advance observed completion monotonically.
+    Stats derive serials from the owner, and Sandbox reports both after WaitIdle. Startup uploads,
+    acquire/present and scanout have distinct completion contracts.
   - M2C-2 Task 1 private `detail::FindUploadRange` / `UploadArenaState`: overflow-safe aligned
     ranges, separate preview/commit, nonempty sealing, successful-submission identity, and
     completion-gated reset. This is CPU metadata only; it does not allocate GPU storage or change
@@ -140,7 +138,7 @@ runtime evidence, and approved designs take precedence if they conflict with thi
     64x64 RGBA8 input and returns Accepted/Busy/Failed. One upload and four retirement slots bound
     ownership. Nonblocking `VulkanImageUpload::Poll` treats NOT_READY as progress. Publication
     creates a new immutable binding and retires the old one using its last successful draw serial;
-    successful frame-fence waits collect completed versions. Upload completion does not advance
+    observing frame completion allows collection of retired versions. Upload completion does not advance
     frame progress. WaitIdle/recreation/shutdown drain accepted uploads and draws; partial/failure
     paths retain the existing destruction contract. Both mip samples expose R palette switching,
     replacement count, pending request and retirement counters. No steady-state GPU idle wait is
@@ -164,7 +162,7 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   - M2D-4: `texture-mips` has a sample-owned ImGui context/SDL3 backend and a private renderer-owned
     Vulkan backend/pool. Platform forwards events through a private observer; sample key edges are
     tracked even when UI captures input. UI draws follow the scene with LOAD/STORE and a color
-    dependency, sharing the two fenced frame slots and submission. Minimized iterations do not
+    dependency, sharing the two frame slots and their graphics submissions. Minimized iterations do not
     advance UI frames. Budget display refreshes every 250 ms; VMA totals explicitly exclude ImGui.
     Official backend allocation/font-growth costs are accepted. Its native Vulkan failures print
     VkResult and abort, as explicitly confirmed; ordinary integration checks still return errors.
@@ -439,8 +437,9 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 | --- | --- | --- | --- |
 | M0 Reproducible Engineering Baseline | Complete | VS2026 Debug and RelWithDebInfo build/tests pass; cross-toolchain support is defined by presets and CI | Preserve clean-clone configure, build, test, and smoke workflows |
 | M1 Vulkan Bootstrap and Frame Lifecycle | Complete for local VS2026 scope | Both configurations' CPU/GPU tests, Debug 12,124-frame synchronization-validation run, earlier RenderDoc/MCP inspection, and user visual acceptance | Met locally; retain the unverified portability and fault-injection limits above |
-| M2 GPU Resources, Memory, and Uploads | M2D-3 heap budgets implemented; current suite has 153 cases | M2D-3 affected 15 Debug cases and bounded Sandbox logs pass with validation; earlier M2D-1 full CTest and manual acceptance retained | Safe uploads/retirement with frames in flight, resource statistics, and validation-clean stress checks |
-| M3-M15 | Planned | Unverified | Follow the approved milestone roadmap and per-milestone design gates |
+| M2 GPU Resources, Memory, and Uploads | Complete for local VS2026 scope, including M2D-4 ImGui | Existing CPU/GPU readback, bounded upload/replacement stress, scoped synchronization validation, capture/trace evidence and user visual acceptance; reaffirmed 2026-11-27 | Met locally; preserve the recorded configuration, hardware and fault-injection coverage limits |
+| M3 Commands, Submission, and Synchronization | Graphics timeline and optional per-submission GPU timestamps implemented | VS2026 Debug on RTX 5060, M3-1 focused GPU tests and M3-2 timing panel plus query trace | Remaining M3 experiments follow the roadmap |
+| M4-M15 | Planned | Unverified | Follow the approved milestone roadmap and per-milestone design gates |
 
 ## Decisions and Constraints
 
@@ -459,7 +458,8 @@ runtime evidence, and approved designs take precedence if they conflict with thi
     Window must outlive it and remain unmoved. All renderer calls belong to the window thread.
     The caller pumps events and throttles deferred frames; no per-frame device-idle wait is used.
   - Submission/completion serials describe this renderer's frame submissions on one graphics
-    queue. They record CPU-observed fence completion, not live GPU polling or WSI release.
+    queue. Frame resources own a timeline semaphore signaled at ALL_COMMANDS. A counter query or
+    successful wait advances observed completion. Slot reuse waits only if its last use is outstanding.
     Successful submit followed by out-of-date Present still consumes a serial. Device loss
     never advances normal completion. Startup uploads retain their separate blocking fences.
   - Keep Vulkan 1.3 as the minimum. Present fences are optional, with KHR preferred over EXT.
@@ -534,8 +534,8 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   `docs/superpowers/plans/2026-08-19-owlengine-m1.md`
 - Build documentation: `README.md` and `docs/building/windows.md`
 - Test selection/coverage: `docs/building/windows.md#choose-tests-for-the-change`. Routine work
-  uses affected Debug tests; full/multi-configuration regression is reserved for milestone or
-  materially broader changes. Do not repeat tests for unchanged code or documentation-only edits.
+  uses the smallest set of cases that demonstrates the current step. Reuse earlier acceptance
+  evidence and rerun an older case only for changed behavior or a suspected regression.
 - Build/test definitions: `CMakePresets.json`, root/module `CMakeLists.txt`, and
   `tests/CMakeLists.txt`
 - Device contract and tests: `engine/vulkan/src/VulkanDevice.h`, `tests/vulkan/DeviceTests.cpp`,
@@ -613,9 +613,13 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 
 ## Next Work
 
-- Next: consolidate M2 acceptance against the M2 design using existing scoped evidence, identify
-  actual gaps, then propose the first M3 command/submission/synchronization slice. Do not repeat
-  broad regression solely to rewrite the acceptance record.
+- M3-1 passed focused Debug validation on 2026-12-04 (61,141 assertions, Khronos validation
+  loaded, zero validation warnings/errors). Local logs: `build/diagnostics/m3-1-timeline-20261204/`.
+- M3-2 passed a single Debug texture-mips run on the RTX 5060. The panel showed 0.030 ms for
+  submit 3952. The trace recorded alternating query pairs and successful reads without the wait
+  flag. Shutdown drained all 3985 submits. Two loader messages announced the API dump layer,
+  with no validation errors. Local evidence: `build/diagnostics/m3-2-timestamps-20261204/`.
+  Next proposed work is to design the transfer-queue experiment against the single-queue baseline.
   Preserve completed-use collection, bounded replacement ownership, per-slot upload reuse and
   single-mip/generated-mip sampled-pixel regressions.
 - Preserve Clear/Smoke and staged Triangle regressions. Keep the graphics queue initially;

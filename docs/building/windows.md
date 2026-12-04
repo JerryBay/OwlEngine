@@ -59,12 +59,13 @@ Add `-N -V` to a CTest command to inspect its selected executable paths without 
 
 ### Choose Tests for the Change
 
-Use a Debug build and the directly affected tests for routine development. Documentation-only
-changes need a diff/link check; formatting changes need only the relevant format/build check.
-Synchronization, upload and resource-lifetime changes require the related real-GPU tests with
-validation. Reserve a full regression for cross-module changes or a milestone acceptance;
-use both configurations at milestone acceptance or when configuration/optimization behavior
-is relevant. Do not repeat a passing suite for unchanged code or subsequent documentation edits.
+For each development step, select the smallest set of Debug cases that demonstrates its
+acceptance criteria. Reuse an earlier milestone's case when it directly exercises changed
+behavior or reproduces a suspected regression. For synchronization, upload and resource
+lifetime, choose a representative real-GPU case with validation enabled. At milestone
+acceptance, reuse passing evidence for unchanged paths. Expand coverage when a shared change
+affects several paths, and add a second configuration when optimization or build settings matter.
+Documentation-only changes need a diff/link check. Formatting changes need the relevant format check.
 Manual controls and RenderDoc checks belong to new visible behavior or a concrete rendering issue.
 
 Existing Catch2 tags select focused coverage without adding test executables:

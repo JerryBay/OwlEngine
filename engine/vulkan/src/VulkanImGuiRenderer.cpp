@@ -135,7 +135,7 @@ namespace owl::vulkan
         info.QueueFamily = *device.QueueFamilies().graphicsFamily;
         info.Queue = device.GraphicsQueue();
         info.DescriptorPool = pool_;
-        // This is the backend's draw-buffer ring, tied to fenced slots, not WSI images.
+        // The backend's draw-buffer ring advances with the renderer's frame slots.
         info.MinImageCount = frameCount;
         info.ImageCount = frameCount;
         info.PipelineInfoMain = pipeline;

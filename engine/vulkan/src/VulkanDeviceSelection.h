@@ -17,6 +17,7 @@ namespace owl::vulkan
             std::uint32_t queueCount = 0;
             VkQueueFlags flags = 0;
             bool presentSupported = false;
+            std::uint32_t timestampValidBits = 0;
         };
 
         struct QueueFamilySelection
@@ -37,11 +38,13 @@ namespace owl::vulkan
             std::span<const VkPresentModeKHR> presentModes;
             bool dynamicRendering = false;
             bool synchronization2 = false;
+            bool timelineSemaphore = false;
         };
 
         struct DeviceEvaluation
         {
             QueueFamilySelection queueFamilies;
+            std::uint32_t graphicsTimestampValidBits = 0;
             VkSurfaceFormatKHR surfaceFormat{};
             VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
         };
@@ -79,6 +82,7 @@ namespace owl::vulkan
         [[nodiscard]] VkPhysicalDevice Get() const noexcept;
         [[nodiscard]] const VkPhysicalDeviceProperties& Properties() const noexcept;
         [[nodiscard]] const detail::QueueFamilySelection& QueueFamilies() const noexcept;
+        [[nodiscard]] std::uint32_t GraphicsTimestampValidBits() const noexcept;
         [[nodiscard]] VkSurfaceFormatKHR SurfaceFormat() const noexcept;
         [[nodiscard]] VkPresentModeKHR PresentMode() const noexcept;
 

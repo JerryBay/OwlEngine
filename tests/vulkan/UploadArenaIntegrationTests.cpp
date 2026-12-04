@@ -9,7 +9,6 @@
 #include <array>
 #include <cstdint>
 #include <exception>
-#include <limits>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -27,38 +26,33 @@ namespace
     }
 
     // Declare after every submitted child owner, including move destinations. Catch2 failures
-    // must drain here before stack unwinding destroys buffers, pools, fences or native parents.
+    // must drain here before stack unwinding destroys buffers, pools or native parents.
     struct SubmissionDrainGuard
     {
-        VkDevice device;
         VkQueue queue;
         VulkanFrameResources& frames;
-        VulkanSubmissionProgress& progress;
 
         ~SubmissionDrainGuard()
         {
-            for (auto& slot : frames.slots)
-            {
-                if (!slot.submissionPending)
-                    continue;
-                auto result = vkWaitForFences(device, 1, &slot.complete, VK_TRUE,
-                                              std::numeric_limits<std::uint64_t>::max());
-                if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
-                    result = vkQueueWaitIdle(queue);
-                if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
-                    std::terminate();
-                progress.RecordWaitResult(slot, result);
-            }
+            const auto last = frames.progress.SubmittedSerial();
+            if (frames.progress.CompletedSerial() == last)
+                return;
+            auto result = frames.WaitForSubmission(last);
+            if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+                result = vkQueueWaitIdle(queue);
+            if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
+                std::terminate();
+            frames.progress.RecordCompletion(last, result);
         }
     };
 
-    void CopyAndSubmit(const VkDevice device, const VkQueue queue, VulkanFrameSlot& slot,
-                       VulkanSubmissionProgress& progress,
+    void CopyAndSubmit(const VkQueue queue, VulkanFrameResources& frames, VulkanFrameSlot& slot,
                        const std::span<const UploadSlice> slices, const VulkanBuffer& destination)
     {
         REQUIRE(slot.uploadArena);
-        REQUIRE(progress.CanSubmit(slot));
-        REQUIRE(slot.uploadArena->CanSubmit(progress.SubmittedSerial() + 1));
+        REQUIRE(frames.progress.CanSubmit(slot));
+        const auto next = frames.progress.SubmittedSerial() + 1;
+        REQUIRE(slot.uploadArena->CanSubmit(next));
         const VkCommandBufferBeginInfo begin{
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -91,7 +85,12 @@ namespace
         };
         vkCmdPipelineBarrier2(slot.commandBuffer, &dependency);
         REQUIRE(vkEndCommandBuffer(slot.commandBuffer) == VK_SUCCESS);
-        REQUIRE(vkResetFences(device, 1, &slot.complete) == VK_SUCCESS);
+        const VkSemaphoreSubmitInfo signal{
+            .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+            .semaphore = frames.submissionTimeline,
+            .value = next,
+            .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+        };
         const VkCommandBufferSubmitInfo command{
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
             .commandBuffer = slot.commandBuffer,
@@ -100,22 +99,28 @@ namespace
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
             .commandBufferInfoCount = 1,
             .pCommandBufferInfos = &command,
+            .signalSemaphoreInfoCount = 1,
+            .pSignalSemaphoreInfos = &signal,
         };
-        const auto result = vkQueueSubmit2(queue, 1, &submit, slot.complete);
+        const auto result = vkQueueSubmit2(queue, 1, &submit, VK_NULL_HANDLE);
         // Record success before any assertion can throw; the guard then knows what to drain.
-        progress.RecordSubmitResult(slot, result);
+        frames.progress.RecordSubmitResult(slot, result);
         if (result == VK_SUCCESS)
             slot.uploadArena->MarkSubmitted(slot.submissionSerial);
         REQUIRE(result == VK_SUCCESS);
     }
 
-    void WaitForSlot(const VkDevice device, VulkanFrameSlot& slot,
-                     VulkanSubmissionProgress& progress)
+    void WaitForSlot(const VkDevice device, VulkanFrameResources& frames,
+                     const VulkanFrameSlot& slot)
     {
-        const auto result = vkWaitForFences(device, 1, &slot.complete, VK_TRUE,
-                                            std::numeric_limits<std::uint64_t>::max());
-        progress.RecordWaitResult(slot, result);
-        REQUIRE(result == VK_SUCCESS);
+        if (frames.progress.CompletedSerial() < slot.submissionSerial)
+            REQUIRE(frames.WaitForSubmission(slot.submissionSerial) == VK_SUCCESS);
+        std::uint64_t observed = 0;
+        REQUIRE(vkGetSemaphoreCounterValue(device, frames.submissionTimeline, &observed) ==
+                VK_SUCCESS);
+        REQUIRE(observed >= slot.submissionSerial);
+        REQUIRE(observed <= frames.progress.SubmittedSerial());
+        frames.progress.RecordCompletion(observed, VK_SUCCESS);
     }
 
     struct StressBatch
@@ -184,6 +189,10 @@ TEST_CASE("Frame upload storage is opt in and rejects incompatible or repeated c
         CHECK_FALSE(frames.CreateUploadArenas(*context->allocator, 32, error));
         REQUIRE(frames.Initialize(context->device->Get(),
                                   *context->device->QueueFamilies().graphicsFamily, error));
+        std::uint64_t initial = 0;
+        REQUIRE(vkGetSemaphoreCounterValue(context->device->Get(), frames.submissionTimeline,
+                                           &initial) == VK_SUCCESS);
+        CHECK(initial == 0);
         for (const auto& slot : frames.slots)
             CHECK_FALSE(slot.uploadArena);
         CHECK(AllocationStatistics(*context->allocator).allocationCount ==
@@ -252,8 +261,8 @@ TEST_CASE("Upload arenas preserve GPU payloads across exhaustion pending moves a
             REQUIRE(readback);
         }
         std::optional<VulkanUploadArena> movedArena;
-        VulkanSubmissionProgress progress;
-        SubmissionDrainGuard guard{device, queue, frames, progress};
+        auto& progress = frames.progress;
+        SubmissionDrainGuard guard{queue, frames};
         auto& first = *frames.slots[0].uploadArena;
         auto& second = *frames.slots[1].uploadArena;
         owl::foundation::LogMessage(owl::foundation::LogLevel::Info, "Vulkan",
@@ -301,9 +310,9 @@ TEST_CASE("Upload arenas preserve GPU payloads across exhaustion pending moves a
         CHECK(so->buffer != sa->buffer);
         const auto transferredBuffer = so->buffer;
         REQUIRE(second.Seal());
-        CopyAndSubmit(device, queue, frames.slots[0], progress, std::array{*sa, *sb, *sc},
+        CopyAndSubmit(queue, frames, frames.slots[0], std::array{*sa, *sb, *sc},
                       *readbacks[0]);
-        CopyAndSubmit(device, queue, frames.slots[1], progress, std::array{*so}, *readbacks[1]);
+        CopyAndSubmit(queue, frames, frames.slots[1], std::array{*so}, *readbacks[1]);
         CHECK(progress.CompletedSerial() == 0);
         CHECK_FALSE(first.Begin(0, error));
         CHECK_FALSE(second.Begin(0, error));
@@ -330,10 +339,10 @@ TEST_CASE("Upload arenas preserve GPU payloads across exhaustion pending moves a
         CHECK_FALSE(context->allocator->IsValid());
         CHECK(movedAllocator.Device() == movedDevice.Get());
 
-        WaitForSlot(device, frames.slots[0], progress);
+        WaitForSlot(device, frames, frames.slots[0]);
         CHECK(first.CanBegin(progress.CompletedSerial()));
-        CHECK_FALSE(second.CanBegin(progress.CompletedSerial()));
-        WaitForSlot(device, frames.slots[1], progress);
+        CHECK(second.CanBegin(progress.CompletedSerial()) == (progress.CompletedSerial() >= 2));
+        WaitForSlot(device, frames, frames.slots[1]);
         std::array<std::byte, 24> actualFirst{};
         std::array<std::byte, 32> actualSecond{};
         REQUIRE(readbacks[0]->Read(0, actualFirst, error));
@@ -358,10 +367,10 @@ TEST_CASE("Upload arenas preserve GPU payloads across exhaustion pending moves a
         CHECK(reused->buffer == transferredBuffer);
         CHECK(reused->offset == 0);
         REQUIRE(first.Seal());
-        CopyAndSubmit(device, queue, frames.slots[0], progress, std::array{*reused}, *readbacks[0]);
+        CopyAndSubmit(queue, frames, frames.slots[0], std::array{*reused}, *readbacks[0]);
         CHECK(first.LastUseSerial() == 3);
         CHECK_FALSE(first.CanBegin(2));
-        WaitForSlot(device, frames.slots[0], progress);
+        WaitForSlot(device, frames, frames.slots[0]);
         std::array<std::byte, 3> actualReused{};
         REQUIRE(readbacks[0]->Read(0, actualReused, error));
         CHECK(actualReused == a);
@@ -404,8 +413,8 @@ TEST_CASE("Upload arenas preserve deterministic payloads across 64 dual-slot sub
             REQUIRE(readback);
         }
 
-        VulkanSubmissionProgress progress;
-        SubmissionDrainGuard guard{device, queue, frames, progress};
+        auto& progress = frames.progress;
+        SubmissionDrainGuard guard{queue, frames};
         const auto steadyAllocations = AllocationStatistics(*context->allocator);
         std::array<std::vector<std::byte>, 2> expected;
         std::array<VkBuffer, 2> sourceIdentity{};
@@ -418,12 +427,10 @@ TEST_CASE("Upload arenas preserve deterministic payloads across 64 dual-slot sub
             auto& slot = frames.slots[slotIndex];
             REQUIRE(slot.uploadArena);
 
-            if (slot.submissionPending)
+            if (slot.submissionSerial != 0)
             {
                 // This is deliberately the completion observed before the current batch was
                 // submitted. It must not release the still-owned source range.
-                const auto fenceStatus = vkGetFenceStatus(device, slot.complete);
-                CHECK((fenceStatus == VK_SUCCESS || fenceStatus == VK_NOT_READY));
                 const auto usedBeforeStaleBegin = slot.uploadArena->UsedBytes();
                 const auto serialBeforeStaleBegin = slot.uploadArena->LastUseSerial();
                 std::string staleError;
@@ -432,7 +439,7 @@ TEST_CASE("Upload arenas preserve deterministic payloads across 64 dual-slot sub
                 CHECK(slot.uploadArena->UsedBytes() == usedBeforeStaleBegin);
                 CHECK(slot.uploadArena->LastUseSerial() == serialBeforeStaleBegin);
                 CHECK_FALSE(slot.uploadArena->CanBegin(staleCompletion[slotIndex]));
-                WaitForSlot(device, slot, progress);
+                WaitForSlot(device, frames, slot);
                 // GPU completion is now certain. An obsolete caller-supplied serial must
                 // still reject reuse; readiness comes from the supplied progress evidence.
                 staleError.clear();
@@ -471,9 +478,9 @@ TEST_CASE("Upload arenas preserve deterministic payloads across 64 dual-slot sub
                 CHECK(slices.front().buffer == sourceIdentity[slotIndex]);
             }
 
-            // The first two iterations are submitted before either fence is waited. Every
-            // later iteration waits only when reusing its own slot; no steady-state idle wait.
-            CopyAndSubmit(device, queue, slot, progress, slices, *readbacks[slotIndex]);
+            // Both slots submit once before the first reuse. Later iterations can wait
+            // for the individual slot's value while the other slot is in flight.
+            CopyAndSubmit(queue, frames, slot, slices, *readbacks[slotIndex]);
             CHECK_FALSE(slot.uploadArena->CanBegin(staleCompletion[slotIndex]));
             expected[slotIndex] = payload.expected;
             CHECK(slot.uploadArena->Capacity() == arenaCapacity);
@@ -486,8 +493,8 @@ TEST_CASE("Upload arenas preserve deterministic payloads across 64 dual-slot sub
         for (std::size_t slotIndex = 0; slotIndex < frames.slots.size(); ++slotIndex)
         {
             auto& slot = frames.slots[slotIndex];
-            REQUIRE(slot.submissionPending);
-            WaitForSlot(device, slot, progress);
+            REQUIRE(slot.submissionSerial != 0);
+            WaitForSlot(device, frames, slot);
             std::vector<std::byte> actual(expected[slotIndex].size());
             REQUIRE(readbacks[slotIndex]->Read(0, actual, error));
             CHECK(actual == expected[slotIndex]);
@@ -499,7 +506,7 @@ TEST_CASE("Upload arenas preserve deterministic payloads across 64 dual-slot sub
         {
             REQUIRE(slot.uploadArena);
             CHECK(slot.uploadArena->Capacity() == arenaCapacity);
-            CHECK_FALSE(slot.submissionPending);
+            CHECK(slot.submissionSerial <= progress.CompletedSerial());
         }
     }
     CHECK(AllocationStatistics(*context->allocator).allocationCount == baseline.allocationCount);

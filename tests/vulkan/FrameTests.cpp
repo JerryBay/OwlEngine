@@ -75,11 +75,10 @@ TEST_CASE("Submission progress counts only successful graphics submits", "[vulka
         CHECK(progress.SubmittedSerial() == 0);
         CHECK(progress.CompletedSerial() == 0);
         CHECK(first.submissionSerial == 0);
-        CHECK_FALSE(first.submissionPending);
+        CHECK(progress.CanSubmit(first));
     }
     progress.RecordSubmitResult(first, VK_SUCCESS);
     CHECK(first.submissionSerial == 1);
-    CHECK(first.submissionPending);
     CHECK_FALSE(progress.CanSubmit(first));
     CHECK(progress.CanSubmit(second));
     progress.RecordSubmitResult(second, VK_SUCCESS);
@@ -93,7 +92,7 @@ TEST_CASE("Submission progress counts only successful graphics submits", "[vulka
     CHECK(progress.SubmittedSerial() == 2);
 }
 
-TEST_CASE("Unsuccessful fence observations retain pending submission identity",
+TEST_CASE("Unsuccessful timeline observations retain pending submission identity",
           "[vulkan][submission]")
 {
     owl::vulkan::VulkanSubmissionProgress progress;
@@ -103,45 +102,43 @@ TEST_CASE("Unsuccessful fence observations retain pending submission identity",
          {VK_TIMEOUT, VK_NOT_READY, VK_ERROR_OUT_OF_HOST_MEMORY, VK_ERROR_DEVICE_LOST})
     {
         CAPTURE(result);
-        progress.RecordWaitResult(slot, result);
-        CHECK(slot.submissionPending);
+        progress.RecordCompletion(1, result);
         CHECK(slot.submissionSerial == 1);
         CHECK(progress.SubmittedSerial() == 1);
         CHECK(progress.CompletedSerial() == 0);
         CHECK_FALSE(progress.CanSubmit(slot));
     }
-    progress.RecordWaitResult(slot, VK_SUCCESS);
-    CHECK_FALSE(slot.submissionPending);
+    progress.RecordCompletion(1, VK_SUCCESS);
     CHECK(progress.CanSubmit(slot));
     CHECK(progress.CompletedSerial() == 1);
 }
 
-TEST_CASE("Fence reuse preserves monotonically increasing submission identities",
+TEST_CASE("A graphics timeline observation covers every earlier frame submission",
           "[vulkan][submission]")
 {
     owl::vulkan::VulkanSubmissionProgress progress;
     owl::vulkan::VulkanFrameSlot first;
     owl::vulkan::VulkanFrameSlot second;
-    // An initial signaled fence without a submission is not graphics progress.
-    progress.RecordWaitResult(first, VK_SUCCESS);
+    progress.RecordCompletion(0, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 0);
     progress.RecordSubmitResult(first, VK_SUCCESS);
     progress.RecordSubmitResult(second, VK_SUCCESS);
-    progress.RecordWaitResult(second, VK_SUCCESS);
+    progress.RecordCompletion(2, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 2);
-    progress.RecordWaitResult(first, VK_SUCCESS);
+    CHECK(progress.CanSubmit(first));
+    CHECK(progress.CanSubmit(second));
+    progress.RecordCompletion(1, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 2);
-    CHECK_FALSE(first.submissionPending);
     progress.RecordSubmitResult(first, VK_SUCCESS);
     CHECK(first.submissionSerial == 3);
-    CHECK(first.submissionPending);
+    CHECK_FALSE(progress.CanSubmit(first));
     CHECK(progress.SubmittedSerial() == 3);
     CHECK(progress.CompletedSerial() == 2);
     // Re-observing the completed second slot cannot retire the new first-slot work.
-    progress.RecordWaitResult(second, VK_SUCCESS);
+    progress.RecordCompletion(2, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 2);
-    CHECK(first.submissionPending);
-    progress.RecordWaitResult(first, VK_SUCCESS);
+    CHECK_FALSE(progress.CanSubmit(first));
+    progress.RecordCompletion(3, VK_SUCCESS);
     CHECK(progress.CompletedSerial() == 3);
 }
 
@@ -173,9 +170,8 @@ TEST_CASE("A failed submit preserves a completed slot's previous serial", "[vulk
     owl::vulkan::VulkanSubmissionProgress progress;
     owl::vulkan::VulkanFrameSlot slot;
     progress.RecordSubmitResult(slot, VK_SUCCESS);
-    progress.RecordWaitResult(slot, VK_SUCCESS);
+    progress.RecordCompletion(1, VK_SUCCESS);
     progress.RecordSubmitResult(slot, VK_ERROR_OUT_OF_DEVICE_MEMORY);
-    CHECK_FALSE(slot.submissionPending);
     CHECK(slot.submissionSerial == 1);
     CHECK(progress.SubmittedSerial() == 1);
     CHECK(progress.CompletedSerial() == 1);

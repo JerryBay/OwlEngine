@@ -89,6 +89,11 @@ namespace owl::vulkan
         std::uint64_t textureLastUseSerial = 0;
         std::size_t pendingTextureRetirements = 0;
         bool textureReplacementPending = false;
+        bool gpuTimingSupported = false;
+        // Zero until the first completed timing sample is available.
+        std::uint64_t gpuTimingSerial = 0;
+        // GPU interval spanning the sampled frame's command buffer, including uploads and UI.
+        double gpuFrameMilliseconds = 0.0;
     };
 
     // Sample lifecycle. Clears, then optionally draws one configured indexed sample.

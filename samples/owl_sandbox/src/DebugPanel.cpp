@@ -119,6 +119,13 @@ namespace owl::sandbox
         {
             const auto stats = renderer_->Stats();
             ImGui::Text("Vulkan 1.3 | %.1f FPS (CPU UI cadence)", io.Framerate);
+            if (!stats.gpuTimingSupported)
+                ImGui::TextDisabled("GPU timing unavailable");
+            else if (stats.gpuTimingSerial == 0)
+                ImGui::TextDisabled("GPU timing pending");
+            else
+                ImGui::Text("GPU %.3f ms | Submit %llu", stats.gpuFrameMilliseconds,
+                            static_cast<unsigned long long>(stats.gpuTimingSerial));
             ImGui::TextDisabled("0-6: LOD | A: Zoom | Space: Pause | R: Texture");
             ImGui::TextDisabled("Ctrl+Tab: UI focus | Esc: Exit");
             ImGui::Text("Keyboard: %s", io.WantCaptureKeyboard ? "UI" : "sample");

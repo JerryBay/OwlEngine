@@ -212,15 +212,29 @@ CPU 成功等待某次提交的 Fence 后，可以把该提交标记为已完成
 “GPU 按顺序完整执行每一个 Draw”，也不能直接套到另一条 Queue。
 参见 [Vulkan Fence 信号范围](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-fences-signaling)。
 
-完成序号记录的是 CPU 已确认的进度，可能落后于 GPU 的真实进度。它本身不会同步 GPU，也不是
-Timeline Semaphore；等待超时、查询未就绪或 Device Lost 都不能算正常完成。Fence 重置并用于
-新提交前，应先记录旧提交的完成证据，否则复用后的句柄无法再说明旧提交的状态。
+完成序号记录的是 CPU 最近确认的进度，GPU 可能已经继续向前执行。使用 Timeline Semaphore 时，
+可以直接把提交序号作为 GPU 要写入的值。图形队列以 `ALL_COMMANDS` 发出完成信号后，CPU 用
+`vkGetSemaphoreCounterValue` 查询这个值。例如旧纹理最后由提交 41 采样，查到 40 时继续保留，
+查到 41 后就可以回收，即使提交 42 还在使用新纹理。复用帧槽时，若它的最后使用值尚未达到，
+才需要用 `vkWaitSemaphores` 等到目标值。提交失败不登记候选值，避免后续等待没有对应工作的序号。
+参见 [Khronos Timeline Semaphore 示例](https://docs.vulkan.org/samples/latest/samples/extensions/timeline_semaphore/README.html)。
 
 这类身份可以成为资源回收的依据：某个上传范围或资源最后被提交 N 使用，确认所属提交域的
 完成进度达到 N，且没有其他未完成的使用后，才能复用或销毁。CPU 帧号、Swapchain Image 索引和
 屏幕是否显示不是这个条件；Acquire/Present 资源也有自己的释放规则。多 Queue 时应分别跟踪
 使用和完成依赖，不能把不同 Queue 的数字直接比较。完成判断仍不能替代 Barrier 或非 coherent
 内存的 Flush/Invalidate。
+
+### GPU 时间戳测量的区间
+
+在同一图形队列的命令缓冲首尾写入时间戳，就可以测量两次 GPU 打点之间经过的时间。
+这个区间可能包含流水线停顿。CPU 录制、独立提交的上传和呈现等待各有自己的时间范围。
+帧槽复用时，先根据时间线确认上次提交完成，再读取该槽的两个值，最后重置查询位置供新帧使用。
+把提交序号与耗时一起显示，就能知道延迟读回的结果属于哪一帧。
+
+每个 tick 的纳秒数由设备的 `timestampPeriod` 给出，有效位数由队列族的 `timestampValidBits`
+给出。测量区间短于计数器的一个回绕周期时，取无符号差值的有效低位，再乘以每 tick 的纳秒数并除以
+1,000,000，即得毫秒。每 tick 为 2.5 ns 时，相差 400,000 tick 就是 1 ms。
 
 ## 6. 同步、图像布局与呈现
 

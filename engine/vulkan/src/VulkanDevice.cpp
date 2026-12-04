@@ -206,12 +206,17 @@ namespace owl::vulkan
 
         maintenanceFeatures.swapchainMaintenance1 =
             maintenance != detail::SwapchainMaintenance::None ? VK_TRUE : VK_FALSE;
-        VkPhysicalDeviceVulkan13Features features{
+        VkPhysicalDeviceVulkan13Features vulkan13Features{
             .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
             .pNext =
                 maintenance != detail::SwapchainMaintenance::None ? &maintenanceFeatures : nullptr,
             .synchronization2 = VK_TRUE,
             .dynamicRendering = VK_TRUE,
+        };
+        VkPhysicalDeviceVulkan12Features vulkan12Features{
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+            .pNext = &vulkan13Features,
+            .timelineSemaphore = VK_TRUE,
         };
         std::vector<const char*> extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         if (memoryBudgetEnabled)
@@ -228,7 +233,7 @@ namespace owl::vulkan
         }
         const VkDeviceCreateInfo createInfo{
             .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-            .pNext = &features,
+            .pNext = &vulkan12Features,
             .queueCreateInfoCount = static_cast<std::uint32_t>(families->size()),
             .pQueueCreateInfos = queueCreateInfos.data(),
             .enabledExtensionCount = static_cast<std::uint32_t>(extensions.size()),
@@ -265,7 +270,7 @@ namespace owl::vulkan
                 ", extension=VK_KHR_swapchain, presentFences=" +
                 (device.HasPresentFences() ? "true" : "false") +
                 ", memoryBudget=" + (device.HasMemoryBudget() ? "true" : "false") +
-                ", dynamicRendering=true, synchronization2=true)");
+                ", dynamicRendering=true, synchronization2=true, timelineSemaphore=true)");
         error.clear();
         return device;
     }

@@ -33,6 +33,7 @@ namespace
             .presentModes = presentModes,
             .dynamicRendering = true,
             .synchronization2 = true,
+            .timelineSemaphore = true,
         };
     }
 } // namespace
@@ -181,6 +182,14 @@ TEST_CASE("Device suitability reports each missing requirement", "[vulkan][devic
         candidate.synchronization2 = false;
         CHECK_FALSE(owl::vulkan::detail::EvaluateDeviceSuitability(candidate, rejectionReason));
         CHECK(rejectionReason.find("synchronization2") != std::string::npos);
+    }
+
+    SECTION("timeline semaphore")
+    {
+        auto candidate = suitable;
+        candidate.timelineSemaphore = false;
+        CHECK_FALSE(owl::vulkan::detail::EvaluateDeviceSuitability(candidate, rejectionReason));
+        CHECK(rejectionReason.find("timelineSemaphore") != std::string::npos);
     }
 }
 

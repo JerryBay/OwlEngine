@@ -39,28 +39,25 @@ namespace owl::vulkan
     {
         VkCommandPool commandPool = VK_NULL_HANDLE;
         VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        std::uint32_t firstTimestampQuery = 0;
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
-        VkFence complete = VK_NULL_HANDLE;
         // Also proves acquire has stopped using imageAvailable on pre-submit failure paths.
         VkFence acquired = VK_NULL_HANDLE;
-        bool submissionPending = false;
         bool acquisitionPending = false;
-        // Last graphics submission associated with complete; zero means never submitted.
+        // Last graphics timeline value using this slot. Zero means never submitted.
         std::uint64_t submissionSerial = 0;
         // Allocated only when the submitting owner opts into streamed uploads.
         std::optional<VulkanUploadArena> uploadArena;
     };
 
-    // CPU bookkeeping for one renderer's graphics queue, not a GPU semaphore or WSI proof.
-    // Check CanSubmit before native submission; record the exact submit/wait results.
-    // A successful queue/device-idle observation may complete pending slots with VK_SUCCESS.
-    // Single-threaded; startup uploads and acquire/present have independent completion rules.
+    // Single-threaded record of successful frame submits and observed graphics timeline values.
+    // Acquire, presentation and independent uploads have their own completion proofs.
     class VulkanSubmissionProgress
     {
     public:
         [[nodiscard]] bool CanSubmit(const VulkanFrameSlot& slot) const noexcept;
         void RecordSubmitResult(VulkanFrameSlot& slot, VkResult result) noexcept;
-        void RecordWaitResult(VulkanFrameSlot& slot, VkResult result) noexcept;
+        void RecordCompletion(std::uint64_t value, VkResult result) noexcept;
         [[nodiscard]] std::uint64_t SubmittedSerial() const noexcept;
         [[nodiscard]] std::uint64_t CompletedSerial() const noexcept;
 
@@ -87,7 +84,9 @@ namespace owl::vulkan
         VulkanFrameResources& operator=(const VulkanFrameResources&) = delete;
 
         [[nodiscard]] bool Initialize(VkDevice device, std::uint32_t graphicsFamily,
-                                      std::string& error);
+                                      std::string& error, bool enableTimestamps = false);
+        // Caller records the result against the submitted value it waited for.
+        [[nodiscard]] VkResult WaitForSubmission(std::uint64_t value) const noexcept;
         // Matching allocator must outlive these slots. All slots must be initialized, idle
         // and without storage; failure leaves every slot unchanged.
         [[nodiscard]] bool CreateUploadArenas(const VulkanAllocator& allocator,
@@ -95,6 +94,9 @@ namespace owl::vulkan
         [[nodiscard]] bool CreatePresentResources(std::size_t imageCount, bool presentFences,
                                                   std::string& error);
         void ResetPresentResources() noexcept;
+        VkSemaphore submissionTimeline = VK_NULL_HANDLE;
+        VkQueryPool timestampQueries = VK_NULL_HANDLE;
+        VulkanSubmissionProgress progress;
         std::array<VulkanFrameSlot, 2> slots{};
         std::vector<VulkanPresentImage> images;
 

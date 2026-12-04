@@ -38,12 +38,13 @@ namespace owl::vulkan
         VulkanAllocator allocator;
         VulkanSwapchain swapchain;
         VulkanFrameResources frames;
-        VulkanSubmissionProgress submissionProgress;
         VulkanTrianglePipeline triangle;
         VulkanTexturedQuadPipeline texture;
         VulkanImGuiRenderer debugUi;
         SampleMode mode = SampleMode::Clear;
         VulkanTriangleStats stats;
+        std::uint64_t timestampMask = 0;
+        double timestampPeriodNs = 0.0;
         VkExtent2D lastRequestedExtent{};
         std::size_t frameIndex = 0;
         bool recreateRequested = true;
@@ -129,24 +130,23 @@ namespace owl::vulkan
                                                     std::numeric_limits<std::uint64_t>::max());
                 return classify(result);
             };
+            const auto submitted = frames.progress.SubmittedSerial();
+            if (submitted > frames.progress.CompletedSerial())
+            {
+                const auto result = frames.WaitForSubmission(submitted);
+                if (classify(result) == DestructionDrain::DeviceLost)
+                    return DestructionDrain::DeviceLost;
+                frames.progress.RecordCompletion(submitted, result);
+                unresolved = unresolved || result != VK_SUCCESS;
+            }
             for (auto& slot : frames.slots)
             {
-                for (bool* pending : {&slot.submissionPending, &slot.acquisitionPending})
-                {
-                    const VkFence fence =
-                        pending == &slot.submissionPending ? slot.complete : slot.acquired;
-                    const auto status = drainFence(fence, *pending);
-                    if (status == DestructionDrain::DeviceLost)
-                        return status;
-                    if (status == DestructionDrain::Complete)
-                    {
-                        if (pending == &slot.submissionPending)
-                            submissionProgress.RecordWaitResult(slot, VK_SUCCESS);
-                        else
-                            *pending = false;
-                    }
-                    unresolved = unresolved || status == DestructionDrain::Unresolved;
-                }
+                const auto status = drainFence(slot.acquired, slot.acquisitionPending);
+                if (status == DestructionDrain::DeviceLost)
+                    return status;
+                if (status == DestructionDrain::Complete)
+                    slot.acquisitionPending = false;
+                unresolved = unresolved || status == DestructionDrain::Unresolved;
             }
             for (auto& image : frames.images)
             {
@@ -172,9 +172,9 @@ namespace owl::vulkan
             // submissions. Acquire and present fences still need their own WSI completion proof.
             triangle.MarkUploadCompleteAfterQueueIdleForDestruction();
             texture.MarkUploadCompleteAfterQueueIdleForDestruction();
+            frames.progress.RecordCompletion(submitted, VK_SUCCESS);
             for (auto& slot : frames.slots)
             {
-                submissionProgress.RecordWaitResult(slot, VK_SUCCESS);
                 const auto status = drainFence(slot.acquired, slot.acquisitionPending);
                 if (status != DestructionDrain::Complete)
                     return status;
@@ -218,12 +218,40 @@ namespace owl::vulkan
 
         bool WaitSlot(VulkanFrameSlot& slot, std::string& error)
         {
-            if (slot.submissionPending)
+            if (frames.progress.CompletedSerial() < frames.progress.SubmittedSerial())
             {
-                if (!WaitFence(slot.complete, "vkWaitForFences(submit)", error))
+                std::uint64_t observed = 0;
+                if (!Check(vkGetSemaphoreCounterValue(device.Get(), frames.submissionTimeline,
+                                                      &observed),
+                           "vkGetSemaphoreCounterValue(frame)", error))
                     return false;
-                submissionProgress.RecordWaitResult(slot, VK_SUCCESS);
-                texture.CollectRetiredTextures(submissionProgress.CompletedSerial());
+                frames.progress.RecordCompletion(observed, VK_SUCCESS);
+                if (slot.submissionSerial > frames.progress.CompletedSerial())
+                {
+                    if (!Check(frames.WaitForSubmission(slot.submissionSerial),
+                               "vkWaitSemaphores(frame)", error))
+                        return false;
+                    frames.progress.RecordCompletion(slot.submissionSerial, VK_SUCCESS);
+                }
+                texture.CollectRetiredTextures(frames.progress.CompletedSerial());
+            }
+            // A completed slot owns these results until its next command buffer resets the pair.
+            // WaitIdle can visit slots out of serial order. Publish only newer measurements.
+            if (frames.timestampQueries && slot.submissionSerial > stats.gpuTimingSerial)
+            {
+                std::array<std::uint64_t, 2> ticks{};
+                const auto result = vkGetQueryPoolResults(
+                    device.Get(), frames.timestampQueries, slot.firstTimestampQuery, 2,
+                    sizeof(ticks), ticks.data(), sizeof(ticks[0]), VK_QUERY_RESULT_64_BIT);
+                if (result == VK_SUCCESS)
+                {
+                    const auto elapsedTicks = (ticks[1] - ticks[0]) & timestampMask;
+                    stats.gpuFrameMilliseconds =
+                        static_cast<double>(elapsedTicks) * timestampPeriodNs / 1'000'000.0;
+                    stats.gpuTimingSerial = slot.submissionSerial;
+                }
+                else if (result != VK_NOT_READY)
+                    return Check(result, "vkGetQueryPoolResults(frame timestamps)", error);
             }
             if (slot.acquisitionPending)
             {
@@ -275,7 +303,7 @@ namespace owl::vulkan
                     return false;
             if (!failed && mode == SampleMode::Texture &&
                 !Check(texture.ProcessTextureReplacement(
-                           device, submissionProgress.CompletedSerial(), error),
+                           device, frames.progress.CompletedSerial(), error),
                        "ProcessTextureReplacement", error))
                 return false;
             bool anyPresent = false;
@@ -351,7 +379,7 @@ namespace owl::vulkan
                          const TextureDrawParameters& parameters)
         {
             if (slot.uploadArena &&
-                !slot.uploadArena->CanBegin(submissionProgress.CompletedSerial()))
+                !slot.uploadArena->CanBegin(frames.progress.CompletedSerial()))
             {
                 failed = true;
                 failure = error = "Frame upload storage is still in use";
@@ -362,7 +390,7 @@ namespace owl::vulkan
                        error))
                 return false;
             if (slot.uploadArena &&
-                !slot.uploadArena->Begin(submissionProgress.CompletedSerial(), error))
+                !slot.uploadArena->Begin(frames.progress.CompletedSerial(), error))
             {
                 failed = true;
                 failure = error;
@@ -375,6 +403,13 @@ namespace owl::vulkan
             if (!Check(vkBeginCommandBuffer(slot.commandBuffer, &begin), "vkBeginCommandBuffer",
                        error))
                 return false;
+            if (frames.timestampQueries)
+            {
+                vkCmdResetQueryPool(slot.commandBuffer, frames.timestampQueries,
+                                    slot.firstTimestampQuery, 2);
+                vkCmdWriteTimestamp2(slot.commandBuffer, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT,
+                                     frames.timestampQueries, slot.firstTimestampQuery);
+            }
             if (slot.uploadArena)
             {
                 if (!texture.RecordGeometryUpload(slot.commandBuffer, frameIndex, *slot.uploadArena,
@@ -459,6 +494,9 @@ namespace owl::vulkan
             barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             vkCmdPipelineBarrier2(slot.commandBuffer, &dependency);
+            if (frames.timestampQueries)
+                vkCmdWriteTimestamp2(slot.commandBuffer, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT,
+                                     frames.timestampQueries, slot.firstTimestampQuery + 1);
             return Check(vkEndCommandBuffer(slot.commandBuffer), "vkEndCommandBuffer", error);
         }
 
@@ -503,10 +541,10 @@ namespace owl::vulkan
                 return FrameResult::Failed;
             if (mode == SampleMode::Texture &&
                 !Check(texture.ProcessTextureReplacement(
-                           device, submissionProgress.CompletedSerial(), error),
+                           device, frames.progress.CompletedSerial(), error),
                        "ProcessTextureReplacement", error))
                 return FrameResult::Failed;
-            if (!submissionProgress.CanSubmit(slot))
+            if (!frames.progress.CanSubmit(slot))
             {
                 failed = true;
                 failure = error =
@@ -556,9 +594,9 @@ namespace owl::vulkan
                 return FrameResult::Failed;
 
             const auto nextSerial =
-                detail::NextSubmissionSerial(submissionProgress.SubmittedSerial());
-            if (!submissionProgress.CanSubmit(slot) ||
-                (slot.uploadArena && (!nextSerial || !slot.uploadArena->CanSubmit(*nextSerial))))
+                detail::NextSubmissionSerial(frames.progress.SubmittedSerial());
+            if (!nextSerial || !frames.progress.CanSubmit(slot) ||
+                (slot.uploadArena && !slot.uploadArena->CanSubmit(*nextSerial)))
             {
                 failed = true;
                 failure = error = "Frame upload batch is not ready for graphics submission";
@@ -570,10 +608,18 @@ namespace owl::vulkan
                 .semaphore = slot.imageAvailable,
                 .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             };
-            const VkSemaphoreSubmitInfo signal{
-                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-                .semaphore = image.renderFinished,
-                .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            const VkSemaphoreSubmitInfo signals[]{
+                {
+                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                    .semaphore = image.renderFinished,
+                    .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                },
+                {
+                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                    .semaphore = frames.submissionTimeline,
+                    .value = *nextSerial,
+                    .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                },
             };
             const VkCommandBufferSubmitInfo command{
                 .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
@@ -585,16 +631,12 @@ namespace owl::vulkan
                 .pWaitSemaphoreInfos = &wait,
                 .commandBufferInfoCount = 1,
                 .pCommandBufferInfos = &command,
-                .signalSemaphoreInfoCount = 1,
-                .pSignalSemaphoreInfos = &signal,
+                .signalSemaphoreInfoCount = 2,
+                .pSignalSemaphoreInfos = signals,
             };
-            // Only reset now: acquire retry and recording errors must not strand this fence.
-            if (!Check(vkResetFences(device.Get(), 1, &slot.complete), "vkResetFences(submit)",
-                       error))
-                return FrameResult::Failed;
             const auto submitResult =
-                vkQueueSubmit2(device.GraphicsQueue(), 1, &submit, slot.complete);
-            submissionProgress.RecordSubmitResult(slot, submitResult);
+                vkQueueSubmit2(device.GraphicsQueue(), 1, &submit, VK_NULL_HANDLE);
+            frames.progress.RecordSubmitResult(slot, submitResult);
             if (submitResult == VK_SUCCESS)
             {
                 // Keep successful native work owned before diagnostics or Present can fail.
@@ -731,8 +773,13 @@ namespace owl::vulkan
                 impl->stats.textureGpuMipGeneration = impl->texture.UsesGpuMipGeneration();
             }
         }
-        if (!impl->frames.Initialize(impl->device.Get(),
-                                     *impl->device.QueueFamilies().graphicsFamily, error))
+        const auto timestampBits = selection->GraphicsTimestampValidBits();
+        impl->timestampPeriodNs = selection->Properties().limits.timestampPeriod;
+        impl->stats.gpuTimingSupported = timestampBits > 0 && impl->timestampPeriodNs > 0.0;
+        if (impl->stats.gpuTimingSupported)
+            impl->timestampMask = std::numeric_limits<std::uint64_t>::max() >> (64 - timestampBits);
+        if (!impl->frames.Initialize(impl->device.Get(), *impl->device.QueueFamilies().graphicsFamily,
+                                     error, impl->stats.gpuTimingSupported))
             return std::nullopt;
         if (options.streamTextureGeometry)
         {
@@ -834,8 +881,8 @@ namespace owl::vulkan
         if (!impl_)
             return {};
         auto snapshot = impl_->stats;
-        snapshot.submittedSerial = impl_->submissionProgress.SubmittedSerial();
-        snapshot.completedSerial = impl_->submissionProgress.CompletedSerial();
+        snapshot.submittedSerial = impl_->frames.progress.SubmittedSerial();
+        snapshot.completedSerial = impl_->frames.progress.CompletedSerial();
         snapshot.textureReplacements = impl_->texture.TextureReplacements();
         snapshot.textureLastUseSerial = impl_->texture.TextureLastUseSerial();
         snapshot.pendingTextureRetirements = impl_->texture.PendingTextureRetirements();
