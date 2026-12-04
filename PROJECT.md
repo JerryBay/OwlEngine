@@ -13,7 +13,7 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 - Goal: Build a long-lived open-source rendering engine for learning modern graphics APIs, RHI
   design, and modern rendering architecture through production-quality code.
 - Priority: Learning depth > architecture quality > engineering quality > feature count.
-- Current phase: M3-4 streaming upload experiment verified and measured on the local RTX 5060.
+- Current phase: M3 verified for the local VS2026 / RTX 5060 scope. Next is M4 shader build design.
   M2 is complete and accepted for the local VS2026 scope.
   The user reaffirmed completed acceptance on 2026-11-27. Existing resource/upload/readback,
   mip sampling, frame-storage reuse, texture replacement/retirement, memory statistics and
@@ -438,7 +438,7 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 | M0 Reproducible Engineering Baseline | Complete | VS2026 Debug and RelWithDebInfo build/tests pass; cross-toolchain support is defined by presets and CI | Preserve clean-clone configure, build, test, and smoke workflows |
 | M1 Vulkan Bootstrap and Frame Lifecycle | Complete for local VS2026 scope | Both configurations' CPU/GPU tests, Debug 12,124-frame synchronization-validation run, earlier RenderDoc/MCP inspection, and user visual acceptance | Met locally; retain the unverified portability and fault-injection limits above |
 | M2 GPU Resources, Memory, and Uploads | Complete for local VS2026 scope, including M2D-4 ImGui | Existing CPU/GPU readback, bounded upload/replacement stress, scoped synchronization validation, capture/trace evidence and user visual acceptance; reaffirmed 2026-11-27 | Met locally; preserve the recorded configuration, hardware and fault-injection coverage limits |
-| M3 Commands, Submission, and Synchronization | Graphics timeline, timestamps, exclusive buffer handoff and opt-in streaming experiment | RTX 5060 pixel checks and synchronization validation, paired Release timings | Review the milestone against the roadmap before closing M3 |
+| M3 Commands, Submission, and Synchronization | Complete for the local VS2026 / RTX 5060 scope | Resize and shutdown, timeline waits, timestamps, cross-family pixel checks, API trace and paired Release timings | Texture replacement runs in the animated mip sample. The dedicated-queue experiment streams vertex buffers offscreen. |
 | M4-M15 | Planned | Unverified | Follow the approved milestone roadmap and per-milestone design gates |
 
 ## Decisions and Constraints
@@ -632,6 +632,13 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   submit through the final fence. The measurement covers this workload and GPU. Hardware
   engine overlap duration was not captured. Reproduction: [upload experiment](docs/building/windows.md#gpu-upload-overlap-experiment).
   Local logs: `build/diagnostics/m3-4-overlap-20261204/`.
+- M3 closeout at `1d1cfaa` reused the lifecycle and measurement evidence above. The dedicated
+  route's API trace showed 64 alternating submits, with each draw waiting for its upload and
+  each reused slot waiting for its preceding draw. It recorded 32 matched transfer-to-graphics
+  handoffs and 30 returns for slot reuse. The traced case passed with zero validation errors
+  and two loader notices about enabling API dump. Local trace: `build/diagnostics/m3-close-20261204/transfer-api.txt`.
+- Next proposed slice: M4-1 offline HLSL-to-SPIR-V compilation of the triangle sample with
+  a pinned DXC toolchain, packaged shaders for ordinary builds and source diagnostics for authors.
   Preserve completed-use collection, bounded replacement ownership, per-slot upload reuse and
   single-mip/generated-mip sampled-pixel regressions.
 - Preserve Clear/Smoke and staged Triangle regressions. RHI and runtime queue scheduling
