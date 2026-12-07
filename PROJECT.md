@@ -13,7 +13,8 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 - Goal: Build a long-lived open-source rendering engine for learning modern graphics APIs, RHI
   design, and modern rendering architecture through production-quality code.
 - Priority: Learning depth > architecture quality > engineering quality > feature count.
-- Current phase: M3 verified for the local VS2026 / RTX 5060 scope. Next is M4 shader build design.
+- Current phase: M4 Descriptor, Shader, and Pipeline Foundations. M4-1 offline triangle shader
+  compilation is verified on VS2026 Debug / RTX 5060. M3 is complete on this workstation.
   M2 is complete and accepted for the local VS2026 scope.
   The user reaffirmed completed acceptance on 2026-11-27. Existing resource/upload/readback,
   mip sampling, frame-storage reuse, texture replacement/retirement, memory statistics and
@@ -53,7 +54,7 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   - `OwlSandbox --sample clear`: persistent resizable Vulkan window, event polling, paced frames,
     Escape/close handling, reported errors, and renderer-before-window teardown. Default command
     remains Smoke. MSVC delay-load and app-local deployment preserve non-Vulkan startup paths.
-  - `--sample triangle`, sample-local GLSL/precompiled SPIR-V, staged device-local vertex/index geometry,
+  - `--sample triangle`, sample-local HLSL/precompiled SPIR-V, staged device-local vertex/index geometry,
     and a private `VulkanTrianglePipeline`. Dynamic viewport/scissor preserve the pipeline across
     extent-only changes; color-format changes rebuild it after idle. No shader system or RHI.
   - `Platform::ExecutableDirectory()` supports executable-relative Sandbox asset lookup. Both
@@ -394,8 +395,8 @@ runtime evidence, and approved designs take precedence if they conflict with thi
     and exited with code 0 via Escape without Validation Layer. Missing deployed fragment SPIR-V
     reported its path and returned code 4; rebuilding restored the generated asset. Both runtime
     configurations' deployed shader hashes matched the checked-in assets.
-  - GLSL compiled and validated using pinned glslang 16.5.0 for Vulkan 1.3/SPIR-V 1.6. Stage linking
-    and repeated binary hashes passed; source, binary, and regeneration instructions are checked in.
+  - At the M1 checkpoint, GLSL compiled and validated using pinned glslang 16.5.0 for Vulkan
+    1.3/SPIR-V 1.6. Stage linking and repeated binary hashes passed.
   - 2026-09-14: the user confirmed the triangle is visible in the formal sample. This establishes
     user-reported visual output, not independent pixel inspection or validation-layer coverage.
   - 2026-09-23, VS2026 Debug: RenderDoc 1.46 captured and replayed the formal Clear sample with
@@ -439,7 +440,8 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 | M1 Vulkan Bootstrap and Frame Lifecycle | Complete for local VS2026 scope | Both configurations' CPU/GPU tests, Debug 12,124-frame synchronization-validation run, earlier RenderDoc/MCP inspection, and user visual acceptance | Met locally; retain the unverified portability and fault-injection limits above |
 | M2 GPU Resources, Memory, and Uploads | Complete for local VS2026 scope, including M2D-4 ImGui | Existing CPU/GPU readback, bounded upload/replacement stress, scoped synchronization validation, capture/trace evidence and user visual acceptance; reaffirmed 2026-11-27 | Met locally; preserve the recorded configuration, hardware and fault-injection coverage limits |
 | M3 Commands, Submission, and Synchronization | Complete for the local VS2026 / RTX 5060 scope | Resize and shutdown, timeline waits, timestamps, cross-family pixel checks, API trace and paired Release timings | Texture replacement runs in the animated mip sample. The dedicated-queue experiment streams vertex buffers offscreen. |
-| M4-M15 | Planned | Unverified | Follow the approved milestone roadmap and per-milestone design gates |
+| M4 Descriptor, Shader, and Pipeline Foundations | In progress | M4-1 verified on VS2026 Debug / RTX 5060 | Offline builds, reflected bindings, deterministic pipeline keys and development shader reload |
+| M5-M15 | Planned | Unverified | Follow the approved milestone roadmap and per-milestone design gates |
 
 ## Decisions and Constraints
 
@@ -637,10 +639,14 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   each reused slot waiting for its preceding draw. It recorded 32 matched transfer-to-graphics
   handoffs and 30 returns for slot reuse. The traced case passed with zero validation errors
   and two loader notices about enabling API dump. Local trace: `build/diagnostics/m3-close-20261204/transfer-api.txt`.
-- Next proposed slice: M4-1 offline HLSL-to-SPIR-V compilation of the triangle sample with
-  a pinned DXC toolchain, packaged shaders for ordinary builds and source diagnostics for authors.
-  Preserve completed-use collection, bounded replacement ownership, per-slot upload reuse and
-  single-mip/generated-mip sampled-pixel regressions.
+- M4-1 uses the opt-in `OwlTriangleShaders` target and pinned DXC to build the two triangle HLSL
+  stages. VS2026 Debug / RTX 5060 reproduced the pre-migration gradient pixel for pixel. Changing
+  only the fragment stage produced a cyan triangle without relinking. A deliberate error reported
+  its HLSL line and preserved the packaged and deployed modules. An ordinary Sandbox build restored
+  a missing deployed module and rendered the gradient with DXC configured to an unavailable path.
+  [Authoring instructions and stage interface](samples/owl_sandbox/assets/m1/README.md)
+- Next proposed design topic: shader resource bindings for the textured sample. Use its existing
+  descriptor set and push constant layout to define the reflection acceptance case.
 - Preserve Clear/Smoke and staged Triangle regressions. RHI and runtime queue scheduling
   remain out of scope until a confirmed later design.
   VS2022 validation belongs to the separate workstation.

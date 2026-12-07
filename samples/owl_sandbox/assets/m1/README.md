@@ -1,48 +1,37 @@
-# M1 triangle shaders
+# Triangle shaders
 
-These sample-local GLSL 450 sources and their precompiled SPIR-V binaries are kept together.
-The normal configure/build/run path copies the `.spv` files and needs no shader compiler or
-Vulkan SDK. Recompile both files after changing their source; shader build integration belongs
-to the later Shader System milestone.
+The Sandbox loads the two packaged SPIR-V modules at startup. A normal build copies
+them next to the executable. DXC is needed only when editing the HLSL.
 
-Both entry points are `main`. The vertex shader consumes location 0 `vec2` position and
-location 1 `vec3` color, writes clip-space `(x, y, 0, 1)`, and passes color at location 0.
-The fragment shader writes interpolated RGB with alpha 1 to color attachment location 0.
-There are no descriptors or push constants.
+## Rebuild after editing HLSL
 
-## Regenerate
+Use the Windows x64 DXC from Vulkan SDK 1.4.357.0. Its `dxc --version` reports
+`1.9.0.5399 (a107ba613)`. CMake looks in `.tools/vulkan-sdk/1.4.357.0/Bin`,
+the active Vulkan SDK's `Bin` directory and the usual program search paths.
+For a custom location, pass `-DOWL_DXC_EXECUTABLE=<absolute-path-to-dxc.exe>`
+when configuring. [LunarG SDK downloads](https://vulkan.lunarg.com/sdk/home#windows)
 
-The checked-in binaries were generated with the official
-[glslang 16.5.0 Windows x86-64 release](https://github.com/KhronosGroup/glslang/releases/tag/16.5.0),
-whose `glslang.exe --version` reports `Glslang Version: 11:16.5.0`.
-Download `glslang-16.5.0-windows-x86_64-release.zip` from that release and extract it into
-the ignored `.tools/glslang-16.5.0` directory. Its SHA-256 is:
-
-```text
-06b71298b750268c127f2ee7ae0ef7525e2068120c6c8a3a08b2f58ca6f325ce
-```
-
-From the repository root, run these PowerShell commands:
+After configuring and building the Sandbox, run from the repository root:
 
 ```powershell
-$triangleCompiler = '.tools/glslang-16.5.0/bin/glslang.exe'
-& $triangleCompiler -V --target-env vulkan1.3 --spirv-val -e main -o samples/owl_sandbox/assets/m1/triangle.vert.spv samples/owl_sandbox/assets/m1/triangle.vert
-if ($LASTEXITCODE -ne 0) { throw 'Vertex shader compilation or validation failed' }
-& $triangleCompiler -V --target-env vulkan1.3 --spirv-val -e main -o samples/owl_sandbox/assets/m1/triangle.frag.spv samples/owl_sandbox/assets/m1/triangle.frag
-if ($LASTEXITCODE -ne 0) { throw 'Fragment shader compilation or validation failed' }
-& $triangleCompiler -l -q samples/owl_sandbox/assets/m1/triangle.vert samples/owl_sandbox/assets/m1/triangle.frag
-if ($LASTEXITCODE -ne 0) { throw 'Shader stage interface validation failed' }
+cmake --build --preset windows-vs2026-debug --target OwlTriangleShaders
+./build/windows-vs2026/bin/Debug/OwlSandbox.exe --sample triangle
 ```
 
-The target is Vulkan 1.3 / SPIR-V 1.6. `--spirv-val` runs the SPIRV-Tools validator
-included in this compiler; the final link command checks the vertex/fragment interface.
-The generation and validation commands completed successfully, and a second compilation
-produced identical binary hashes:
+The VS2022 preset is `windows-vs2022-debug`. The authoring target compiles each changed
+stage independently, then copies both successful outputs to this directory and to the
+selected configuration's runtime assets. A compiler error includes the HLSL file and line
+and leaves the previous packaged pair available. Commit the edited HLSL and its regenerated
+`.spv` together.
 
-| File | Bytes | SHA-256 |
-| --- | ---: | --- |
-| `triangle.vert.spv` | 1008 | `6a48a69f7dd2140f6642037dc25d872b8d436f558760829fcd073aed19975a05` |
-| `triangle.frag.spv` | 500 | `cd7a3144e77a4f00676c8288a68bdffc03db07fbc7efffe628dbb4dfaf764da0` |
+## Shader interface
 
-These checks verify shader compilation, SPIR-V validity, and the stage interface. Actual
-rendering also needs GPU integration tests and a visual check in the Sandbox.
+| Stage | Inputs | Outputs |
+| --- | --- | --- |
+| Vertex (`vs_6_0`) | Location 0 = `float2` position, location 1 = `float3` color | `SV_Position` = `(x, y, 0, 1)`, location 0 = color |
+| Fragment (`ps_6_0`) | Location 0 = interpolated color | `SV_Target0` = `(r, g, b, 1)` |
+
+Both entry points are `main`. DXC targets Vulkan 1.3 and generates SPIR-V 1.6.
+The explicit vertex locations match the C++ pipeline's attribute descriptions. The vertex
+output and fragment input share location 0 across stages. This triangle uses an empty
+pipeline layout.

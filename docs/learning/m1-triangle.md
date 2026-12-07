@@ -33,9 +33,10 @@ and [mapped memory ranges](https://docs.vulkan.org/refpages/latest/refpages/sour
 
 ## Shader modules and graphics state
 
-The checked-in GLSL/SPIR-V pair has explicit location-based interfaces and no descriptors or push
-constants. `ReadTriangleSpirv` reads aligned `uint32_t` storage and rejects missing/truncated files
-and invalid binary headers. It is not a semantic validator; generation uses SPIRV-Tools validation.
+M1 used GLSL and M4-1 moved the triangle sources to HLSL. The packaged SPIR-V modules use the
+same input and output locations and an empty pipeline layout. `ReadTriangleSpirv` reads aligned
+`uint32_t` storage and rejects missing/truncated files and invalid binary headers.
+See the [triangle shader build instructions](../../samples/owl_sandbox/assets/m1/README.md).
 Temporary Shader Modules are released after graphics pipeline creation. Small CPU copies of the
 SPIR-V remain available if the surface color format later changes.
 

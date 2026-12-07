@@ -16,8 +16,8 @@ selects `textureLod()`. The pipeline exposes the range to both vertex and fragme
 
 ## Regenerate
 
-Use the same pinned [glslang 16.5.0 Windows x86-64 release](https://github.com/KhronosGroup/glslang/releases/tag/16.5.0)
-as the M1 triangle shaders. Extract `glslang-16.5.0-windows-x86_64-release.zip` into
+Use the pinned [glslang 16.5.0 Windows x86-64 release](https://github.com/KhronosGroup/glslang/releases/tag/16.5.0).
+Extract `glslang-16.5.0-windows-x86_64-release.zip` into
 the ignored `.tools/glslang-16.5.0` directory. The archive SHA-256 is:
 
 ```text

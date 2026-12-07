@@ -1,4 +1,5 @@
 find_package(imgui CONFIG REQUIRED)
+add_subdirectory(assets/m1)
 
 # vcpkg's native deployer skips delay imports; the PowerShell deployer includes them.
 # This directory-local setting affects only the Sandbox target.
