@@ -14,6 +14,24 @@ block in both stages: `float scale` at offset 0 and `float lod` at offset 4. The
 scales the quad. A negative LOD selects implicit `texture()` sampling; a nonnegative LOD
 selects `textureLod()`. The pipeline exposes the range to both vertex and fragment stages.
 
+## Check the mip shader layout
+
+From a configured VS2026 checkout, run the CPU-only authoring target after changing either
+packaged `texture_mips` shader or the C++ pipeline layout.
+
+```powershell
+cmake --build --preset windows-vs2026-debug --target OwlTextureMipReflection
+```
+
+The target uses the Vulkan SDK's `spirv-cross` CLI and PowerShell. Configure
+`OWL_SPIRV_CROSS_EXECUTABLE` to select a custom CLI path. A small host executable reads
+the same private C++ declarations used to create the pipeline and record draws.
+The checker compares the reflected entry points, texture binding, stage visibility and
+the named `scale` and `lod` members with the host layout. A successful check writes
+`tools/shaders/Debug/texture_mips.reflection.json` under the preset build directory.
+Schema version 1 records descriptors and push constants per stage. A mismatch prints
+the conflicting interface and preserves the last successful artifact.
+
 ## Regenerate
 
 Use the pinned [glslang 16.5.0 Windows x86-64 release](https://github.com/KhronosGroup/glslang/releases/tag/16.5.0).

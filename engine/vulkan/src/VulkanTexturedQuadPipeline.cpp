@@ -3,6 +3,7 @@
 #include "VulkanAllocator.h"
 #include "VulkanDevice.h"
 #include "VulkanShaderBinary.h"
+#include "VulkanTexturedQuadLayout.h"
 #include "VulkanUploadArena.h"
 #include <owl/foundation/Log.h>
 #include <owl/vulkan/VulkanTriangle.h>
@@ -58,13 +59,6 @@ namespace owl::vulkan
             float position[2];
             float uv[2];
         };
-        struct MipPushConstants
-        {
-            float scale;
-            float lod;
-        };
-        static_assert(sizeof(MipPushConstants) == 8);
-        static_assert(offsetof(MipPushConstants, lod) == 4);
         constexpr std::array<Vertex, 4> Vertices{{
             {{-0.78F, -0.78F}, {0.0F, 0.0F}},
             {{0.78F, -0.78F}, {1.0F, 0.0F}},
@@ -243,16 +237,10 @@ namespace owl::vulkan
             return false;
         imageUpload_.reset();
 
-        const VkDescriptorSetLayoutBinding textureBinding{
-            .binding = 0,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1,
-            .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
-        };
         const VkDescriptorSetLayoutCreateInfo descriptorInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             .bindingCount = 1,
-            .pBindings = &textureBinding,
+            .pBindings = &detail::TextureSamplerBinding,
         };
         VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
         if (!Check(
@@ -264,14 +252,14 @@ namespace owl::vulkan
         if (!textureBinding_)
             return false;
         mipMode_ = mipMode;
-        const VkPushConstantRange pushRange{
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(MipPushConstants)};
+        // A single pSetLayouts entry occupies set zero.
+        static_assert(detail::TextureSetIndex == 0);
         const VkPipelineLayoutCreateInfo layoutInfo{
             .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
             .setLayoutCount = 1,
             .pSetLayouts = &descriptorLayout_,
             .pushConstantRangeCount = mipLevels_ > 1 ? 1U : 0U,
-            .pPushConstantRanges = mipLevels_ > 1 ? &pushRange : nullptr,
+            .pPushConstantRanges = mipLevels_ > 1 ? &detail::MipPushRange : nullptr,
         };
         VkPipelineLayout layout = VK_NULL_HANDLE;
         if (!Check(vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &layout),
@@ -641,16 +629,15 @@ namespace owl::vulkan
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
         if (mipLevels_ > 1)
         {
-            const MipPushConstants push{parameters.scale, parameters.lod.value_or(-1.0F)};
-            vkCmdPushConstants(command, layout_,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                               sizeof(push), &push);
+            const detail::MipPushConstants push{parameters.scale, parameters.lod.value_or(-1.0F)};
+            const auto& range = detail::MipPushRange;
+            vkCmdPushConstants(command, layout_, range.stageFlags, range.offset, range.size, &push);
         }
         vkCmdSetViewport(command, 0, 1, &viewport);
         vkCmdSetScissor(command, 0, 1, &scissor);
         const VkDescriptorSet descriptorSet = textureBinding_->DescriptorSet();
-        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1,
-                                &descriptorSet, 0, nullptr);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_,
+                                detail::TextureSetIndex, 1, &descriptorSet, 0, nullptr);
         vkCmdBindVertexBuffers(command, 0, 1, &geometry, &vertexOffset);
         vkCmdBindIndexBuffer(command, geometry, IndexOffset, VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(command, static_cast<std::uint32_t>(Indices.size()), 1, 0, 0, 0);

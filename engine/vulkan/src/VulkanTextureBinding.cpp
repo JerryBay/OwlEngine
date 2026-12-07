@@ -1,6 +1,7 @@
 #include "VulkanTextureBinding.h"
 
 #include "VulkanDevice.h"
+#include "VulkanTexturedQuadLayout.h"
 #include <owl/foundation/Log.h>
 
 #include <utility>
@@ -61,7 +62,9 @@ namespace owl::vulkan
             return nullptr;
         binding->sampler_ = std::move(*sampler);
 
-        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        constexpr auto& samplerBinding = detail::TextureSamplerBinding;
+        const VkDescriptorPoolSize poolSize{samplerBinding.descriptorType,
+                                            samplerBinding.descriptorCount};
         const VkDescriptorPoolCreateInfo poolInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .maxSets = 1,
@@ -89,12 +92,13 @@ namespace owl::vulkan
             .imageView = binding->view_.Get(),
             .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         };
+        static_assert(samplerBinding.descriptorCount == 1, "This write supplies one image.");
         const VkWriteDescriptorSet write{
             .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             .dstSet = set,
-            .dstBinding = 0,
-            .descriptorCount = 1,
-            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+            .dstBinding = samplerBinding.binding,
+            .descriptorCount = samplerBinding.descriptorCount,
+            .descriptorType = samplerBinding.descriptorType,
             .pImageInfo = &imageInfo,
         };
         vkUpdateDescriptorSets(device.Get(), 1, &write, 0, nullptr);

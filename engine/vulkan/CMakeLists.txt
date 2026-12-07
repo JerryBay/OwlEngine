@@ -51,6 +51,7 @@ target_sources(OwlVulkan PRIVATE
     src/VulkanTriangle.cpp
     src/VulkanTrianglePipeline.cpp
     src/VulkanTrianglePipeline.h
+    src/VulkanTexturedQuadLayout.h
     src/VulkanTexturedQuadPipeline.cpp
     src/VulkanTexturedQuadPipeline.h
     src/VulkanTextureBinding.cpp

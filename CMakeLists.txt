@@ -20,6 +20,7 @@ if(OWL_BUILD_TESTS)
 endif()
 
 add_subdirectory(samples/owl_sandbox)
+add_subdirectory(tools/shaders)
 
 if(OWL_BUILD_TESTS)
     find_package(Catch2 3 CONFIG REQUIRED)
