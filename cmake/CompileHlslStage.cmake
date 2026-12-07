@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 if(NOT EXISTS "${DXC}")
-    message(FATAL_ERROR "OwlTriangleShaders needs DXC from Windows Vulkan SDK 1.4.357.0. "
+    message(FATAL_ERROR "Compiling ${SOURCE} needs DXC from Windows Vulkan SDK 1.4.357.0. "
         "Configure with -DOWL_DXC_EXECUTABLE=<path-to-dxc.exe>.")
 endif()
 execute_process(COMMAND "${DXC}" --version OUTPUT_VARIABLE version

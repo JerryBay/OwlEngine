@@ -1,6 +1,7 @@
 # M2 textured quad shaders
 
-These sample-local GLSL 450 sources are shipped with precompiled SPIR-V binaries. The
+The single-mip `texture` shaders use GLSL 450. The `texture_mips` shaders use HLSL.
+Both samples ship with precompiled SPIR-V binaries. The
 Sandbox build copies the `.spv` files without requiring a shader compiler or Vulkan SDK.
 
 Both entry points are `main`. The vertex shader reads clip-space `vec2` position at
@@ -11,8 +12,25 @@ layout and pipeline layout. The original `texture` shaders have no push constant
 
 `texture_mips` uses the same geometry/descriptor interface and adds one 8-byte push-constant
 block in both stages: `float scale` at offset 0 and `float lod` at offset 4. The vertex stage
-scales the quad. A negative LOD selects implicit `texture()` sampling; a nonnegative LOD
-selects `textureLod()`. The pipeline exposes the range to both vertex and fragment stages.
+scales the quad. A negative LOD selects `Sample`, which uses UV derivatives to select
+the mip level. A nonnegative LOD selects `SampleLevel` with the supplied level. The HLSL
+texture and sampler share `[[vk::combinedImageSampler]]` and `[[vk::binding(0, 0)]]` so
+the fragment module consumes the pipeline's single combined image sampler.
+
+## Rebuild the mip shaders
+
+Use the [pinned DXC toolchain](../m1/README.md#rebuild-after-editing-hlsl) and the
+SPIRV-Cross CLI from the Vulkan SDK. From the configured checkout, run
+
+```powershell
+cmake --build --preset windows-vs2026-debug --target OwlTextureMipShaders
+```
+
+The target compiles changed HLSL stages into the build directory and checks the staged
+pair against the C++ layout. After both stages pass, it copies them to this source
+directory and the selected Sandbox configuration's runtime assets. A compilation or
+layout error leaves the previous published pair available. Commit the HLSL and its
+regenerated SPIR-V together.
 
 ## Check the mip shader layout
 
@@ -32,7 +50,7 @@ the named `scale` and `lod` members with the host layout. A successful check wri
 Schema version 1 records descriptors and push constants per stage. A mismatch prints
 the conflicting interface and preserves the last successful artifact.
 
-## Regenerate
+## Regenerate the single-mip GLSL shaders
 
 Use the pinned [glslang 16.5.0 Windows x86-64 release](https://github.com/KhronosGroup/glslang/releases/tag/16.5.0).
 Extract `glslang-16.5.0-windows-x86_64-release.zip` into
@@ -52,25 +70,16 @@ if ($LASTEXITCODE -ne 0) { throw 'Vertex shader compilation or validation failed
 if ($LASTEXITCODE -ne 0) { throw 'Fragment shader compilation or validation failed' }
 & $textureCompiler -l -q samples/owl_sandbox/assets/m2/texture.vert samples/owl_sandbox/assets/m2/texture.frag
 if ($LASTEXITCODE -ne 0) { throw 'Shader stage interface validation failed' }
-
-& $textureCompiler -V --target-env vulkan1.3 --spirv-val -e main -o samples/owl_sandbox/assets/m2/texture_mips.vert.spv samples/owl_sandbox/assets/m2/texture_mips.vert
-if ($LASTEXITCODE -ne 0) { throw 'Mip vertex shader compilation or validation failed' }
-& $textureCompiler -V --target-env vulkan1.3 --spirv-val -e main -o samples/owl_sandbox/assets/m2/texture_mips.frag.spv samples/owl_sandbox/assets/m2/texture_mips.frag
-if ($LASTEXITCODE -ne 0) { throw 'Mip fragment shader compilation or validation failed' }
-& $textureCompiler -V --target-env vulkan1.3 --spirv-val -l -q -o build/mip-interface-check.spv samples/owl_sandbox/assets/m2/texture_mips.vert samples/owl_sandbox/assets/m2/texture_mips.frag
-if ($LASTEXITCODE -ne 0) { throw 'Mip shader stage interface validation failed' }
 ```
 
 The target is Vulkan 1.3 / SPIR-V 1.6. `--spirv-val` validates each module, and the
 link command checks the stage interface. Shader validation alone does not check the
 application's descriptor binding or actual rendered pixels.
 
-The checked-in binaries were generated with glslang 16.5.0 and validated with
+The single-mip binaries were generated with glslang 16.5.0 and validated with
 `spirv-val --target-env vulkan1.3`:
 
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
 | `texture.vert.spv` | 976 | `9e1b014c3da92b84029cc77f9b9a029c90ac71df63b7c047ff4b475a2f8c0adc` |
 | `texture.frag.spv` | 572 | `3674883755c5c16270ebbee573fca01e7253eec5363a6c7ac1c5abf304a2aa30` |
-| `texture_mips.vert.spv` | 1220 | `039193461a995d703985cdd423980a405e5b0ba159ca89a93fe007508e7bc1ed` |
-| `texture_mips.frag.spv` | 1108 | `77a0f82af1d77db13f3837a62bb49f28038eff50344de0d7fe78f1574b6c5aaf` |

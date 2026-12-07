@@ -110,8 +110,9 @@ ctest --preset windows-vs2022-debug
 # Use --sample texture-mips-cpu to compare CPU-generated mips.
 ```
 
-To edit the triangle shaders, build the optional `OwlTriangleShaders` target and relaunch
-the sample. Ordinary builds use the packaged SPIR-V. [Shader build instructions](samples/owl_sandbox/assets/m1/README.md)
+After editing HLSL, build `OwlTriangleShaders` for the triangle or `OwlTextureMipShaders`
+for the mip samples, then relaunch the sample. Ordinary builds use the packaged SPIR-V.
+[Triangle shaders](samples/owl_sandbox/assets/m1/README.md) · [Mip shaders](samples/owl_sandbox/assets/m2/README.md#rebuild-the-mip-shaders)
 
 `texture-mips` also displays a movable, collapsible diagnostics panel. Ctrl+Tab gives the UI
 keyboard focus; sample shortcuts are gated while it captures input. Click **Return keyboard to

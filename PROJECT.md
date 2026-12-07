@@ -14,8 +14,8 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   design, and modern rendering architecture through production-quality code.
 - Priority: Learning depth > architecture quality > engineering quality > feature count.
 - Current phase: M4 Descriptor, Shader, and Pipeline Foundations. Local VS2026 Debug verification
-  covers M4-1 offline triangle compilation on RTX 5060 and M4-2 CPU reflection of texture mip
-  bindings. M3 is complete on this workstation.
+  covers offline HLSL for the triangle and mip samples, CPU layout reflection and sampled mip
+  pixel readback on RTX 5060. M3 is complete on this workstation.
   M2 is complete and accepted for the local VS2026 scope.
   The user reaffirmed completed acceptance on 2026-11-27. Existing resource/upload/readback,
   mip sampling, frame-storage reuse, texture replacement/retirement, memory statistics and
@@ -441,7 +441,7 @@ runtime evidence, and approved designs take precedence if they conflict with thi
 | M1 Vulkan Bootstrap and Frame Lifecycle | Complete for local VS2026 scope | Both configurations' CPU/GPU tests, Debug 12,124-frame synchronization-validation run, earlier RenderDoc/MCP inspection, and user visual acceptance | Met locally; retain the unverified portability and fault-injection limits above |
 | M2 GPU Resources, Memory, and Uploads | Complete for local VS2026 scope, including M2D-4 ImGui | Existing CPU/GPU readback, bounded upload/replacement stress, scoped synchronization validation, capture/trace evidence and user visual acceptance; reaffirmed 2026-11-27 | Met locally; preserve the recorded configuration, hardware and fault-injection coverage limits |
 | M3 Commands, Submission, and Synchronization | Complete for the local VS2026 / RTX 5060 scope | Resize and shutdown, timeline waits, timestamps, cross-family pixel checks, API trace and paired Release timings | Texture replacement runs in the animated mip sample. The dedicated-queue experiment streams vertex buffers offscreen. |
-| M4 Descriptor, Shader, and Pipeline Foundations | In progress | M4-1 triangle rendering and M4-2 texture mip reflection verified on local VS2026 Debug | Offline builds, reflected bindings, deterministic pipeline keys and development shader reload |
+| M4 Descriptor, Shader, and Pipeline Foundations | In progress | M4-1 through M4-3 verified on local VS2026 Debug, including HLSL mip sampling on RTX 5060 | Offline builds, reflected bindings, deterministic pipeline keys and development shader reload |
 | M5-M15 | Planned | Unverified | Follow the approved milestone roadmap and per-milestone design gates |
 
 ## Decisions and Constraints
@@ -650,6 +650,11 @@ runtime evidence, and approved designs take precedence if they conflict with thi
   declarations and writes versioned reflection JSON. Local VS2026 Debug passed the reference pair
   and rejected a valid fragment module with binding 1 against pipeline binding 0. The previous JSON
   survived the failed check. [Reflection workflow](samples/owl_sandbox/assets/m2/README.md#check-the-mip-shader-layout)
+- M4-3 migrates both `texture_mips` stages to HLSL. `OwlTextureMipShaders` reflects the newly
+  compiled pair before copying it into source and runtime assets. A staged binding-1 variant
+  failed the layout check and preserved all four published files. On VS2026 Debug / RTX 5060,
+  the sampled mip readback case passed 83 assertions covering explicit and implicit LOD.
+  [Mip shader build](samples/owl_sandbox/assets/m2/README.md#rebuild-the-mip-shaders)
 - Preserve Clear/Smoke and staged Triangle regressions. RHI and runtime queue scheduling
   remain out of scope until a confirmed later design.
   VS2022 validation belongs to the separate workstation.
